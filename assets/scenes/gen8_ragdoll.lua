@@ -115,13 +115,13 @@ function _on_ready(self)
         local j = jointBy[name]
         local parent = j and boneEnt[j.parent]
         if j and parent then
-            joints[#joints + 1] = rag.makeWeld(bone, parent, j, kLimits[name], tone)
+            joints[name] = rag.makeWeld(bone, parent, j, kLimits[name], tone)
         end
     end
 
     local win = uib.make_window("ragdoll demo", 320, 200, { -1, 1.5, -1 })
 
-    joints[#joints + 1] = rag.makeWeld(boneEnt["pelvis"], boneEnt["abdomenLower"], jointBy["hip"], kLimits["pelvis"], tone)
+    joints["pelvis"] = rag.makeWeld(boneEnt["pelvis"], boneEnt["abdomenLower"], jointBy["hip"], kLimits["pelvis"], tone)
 
     -- hack to fix things that have "hip" weights (some grafts)
     scene.add_child(boneEnt["pelvis"], scene.get_entity(gltfName .. "/hip"), { keepWorld = true })
@@ -141,6 +141,15 @@ function _on_ready(self)
         boneEnt["pelvis"],
     })
 
+    rag.excludeCollisions({
+        boneEnt["chestUpper"],
+        boneEnt["chestLower"],
+        boneEnt["rShldrBend"],
+        boneEnt["rCollar"],
+        boneEnt["lShldrBend"],
+        boneEnt["lCollar"]
+    })
+    applyTone()
     print("base: " .. #boneEnt .. " bones in " .. #joints .. " joints")
         
     -- rig modules: each builds its own sub-ragdoll, collision exclusions, and controls in the shared window
@@ -172,13 +181,18 @@ end
 
 -- slider handler, called only when a slider moves (or every frame — the diff no-ops if nothing changed)
 function applyTone(self)
-    for _, w in ipairs(joints) do
+    for jointName, w in pairs(joints) do
         local j = scene.component(w, "SixDofJoint")
         j.motorFreq = { kToneFreq, kToneFreq, kToneFreq }
         j.motorDamp = { kToneDamp, kToneDamp, kToneDamp }
         j.frictionAng = { kGripTorque, kGripTorque, kGripTorque }
     end
-    for _, b in ipairs(boneEnt) do
+    scene.component(joints["lCollar"], "SixDofJoint").motorFreq = {kToneFreq * 10.0, kToneFreq * 10.0, kToneFreq * 10.0}
+    scene.component(joints["rCollar"], "SixDofJoint").motorFreq = {kToneFreq * 10.0, kToneFreq * 10.0, kToneFreq * 10.0}
+
+    scene.component(joints["rShin"], "SixDofJoint").motorFreq = {kToneFreq * 0.1, kToneFreq * 0.1, kToneFreq * 0.1}
+    scene.component(joints["lShin"], "SixDofJoint").motorFreq = {kToneFreq * 0.1, kToneFreq * 0.1, kToneFreq * 0.1}
+    for _, b in pairs(boneEnt) do
         local rb = scene.component(b, "RigidBody")
         rb.damping = kBodyDamping
         rb.friction = kBodyFriction

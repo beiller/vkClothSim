@@ -44,6 +44,8 @@ struct FitOptions {
     int maxSegments = 4;
     float overhangWeight = 1.f;     // weight of the shape-surface-to-cloud term (same units: length)
     float overhangPercentile = 0.95f;
+    float interiorWeight = 1.f;     // weight of the enclosed-empty-space term: P95 distance from
+                                    // samples inside the union's volume to the nearest vertex
     float sphereAspect = 2.5f;     // axial extent / mean radius below this = blob-like: fit a sphere, not a capsule
     float spherePercentile = 0.9f; // sphere radius percentile (robust; independent of profilePercentile)
     int maxClusters = 4;           // compound fit: up to this many 3D clusters (one capsule chain each)

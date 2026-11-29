@@ -167,8 +167,6 @@ local function scatter_gltf(gltf_path, instance_count, ent_prefix, scale, x_dim,
     x_off = x_off or 0.0
     z_off = z_off or 0.0
 
-    local gltf_root_data = scene.entity(ent_prefix)
-    scene.emplace(gltf_root_data, "Transform", {  }) -- buggy its requried a transform to spawn
     local gltf_raw_data = graphics.gltf(gltf_path)
 
     -- remove renderable instance, so its just a "geometry library"
@@ -176,7 +174,7 @@ local function scatter_gltf(gltf_path, instance_count, ent_prefix, scale, x_dim,
     --local geometry = nil
     --print_table(gltf_raw_data)
 
-    local live_gltf_instance = scene.spawn(gltf_raw_data, gltf_root_data)   -- name->entity map, zero visuals
+    local live_gltf_instance = scene.spawn(gltf_raw_data)   -- name->entity map, zero visuals
     local spacing_x = x_dim
     for i = 1, instance_count do
         local x = (math.random() - 0.5) * 2.0

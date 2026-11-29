@@ -38,7 +38,7 @@ function _on_ready(self)
     --scene.add_child(pin, axis_root)
 
     local gShape = scene.entity()
-    scene.replace(gShape, "SphereShape", { radius = 0.05 })
+    scene.replace(gShape, "SphereShape", { radius = p.selectRadius or 0.05 })
     local gCol = scene.entity()
     scene.replace(gCol, "Collider", { shape = gShape })
     scene.replace(pin, "KinematicBody", { colliders = { gCol }, layer = 2 })

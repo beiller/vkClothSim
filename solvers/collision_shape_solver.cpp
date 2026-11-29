@@ -659,6 +659,20 @@ std::vector<Vec3> CenterlinePoints(const std::vector<Vec3>& verts, const std::ve
     return pts;
 }
 
+Cloud MakeSubCloud(const Cloud& cloud, const std::vector<int>& idx) {
+    Cloud sub;
+    sub.p.reserve(idx.size());
+    if (cloud.hasNormals)
+        sub.n.reserve(idx.size());
+    for (const int i : idx) {
+        sub.p.push_back(cloud.p[i]);
+        if (cloud.hasNormals)
+            sub.n.push_back(cloud.n[i]);
+    }
+    sub.hasNormals = cloud.hasNormals;
+    return sub;
+}
+
 // fits the tapered chain to the radius profile and finalizes the fit struct
 bool FitChainToProfile(CapsuleFit& fit, const Cloud& cloud, const AxisProjection& projection, float length, float meanRadius, const FitOptions& fitOptions) {
     const std::vector<float> profile = BuildRadiusProfile(cloud.p, projection, fitOptions);
@@ -852,73 +866,242 @@ CapsuleFit FitNormalAware(const Cloud& cloud, const FitOptions& fitOptions) {
     return fit;
 }
 
+struct Score3 {
+    float underfit = 0.f;
+    float overhang = 0.f;
+    float interior = 0.f; // P95 distance from in-volume samples to the skin (enclosed empty space)
+    float score = 0.f;
+};
+
+// union score against a cloud: P95 uncovered skin (underfit) plus the per-part overhang. A part
+// is scored only against its own vertices not covered by the other parts - a part's end cap
+// filling the concave gap to another part is inside the union (not a poke), but the
+// nearest-vertex tangent test at the other part's skin would flag it.
+Score3 ScoreUnion(const Cloud& cloud, const std::vector<CapsuleFit>& parts, const std::vector<std::vector<int>>& partIdx,
+                  const FitOptions& fitOptions) {
+    std::vector<float> uncovered;
+    uncovered.reserve(cloud.p.size());
+    for (const Vec3& v : cloud.p) {
+        float d = 1e30f;
+        for (const CapsuleFit& part : parts)
+            d = std::min(d, SignedDistanceToShape(part, v));
+        uncovered.push_back(std::max(0.f, d));
+    }
+    Score3 s;
+    s.underfit = PercentileValue(uncovered, fitOptions.overhangPercentile);
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        Cloud keep;
+        keep.p.reserve(partIdx[i].size());
+        if (cloud.hasNormals)
+            keep.n.reserve(partIdx[i].size());
+        for (const int v : partIdx[i]) {
+            bool covered = false;
+            for (std::size_t j = 0; j < parts.size() && !covered; ++j)
+                if (j != i && SignedDistanceToShape(parts[j], cloud.p[v]) < 0)
+                    covered = true;
+            if (!covered) {
+                keep.p.push_back(cloud.p[v]);
+                if (cloud.hasNormals)
+                    keep.n.push_back(cloud.n[v]);
+            }
+        }
+        keep.hasNormals = cloud.hasNormals;
+        auto skip = [&parts, i](const Vec3& p) {
+            for (std::size_t j = 0; j < parts.size(); ++j)
+                if (j != i && SignedDistanceToShape(parts[j], p) < 0)
+                    return true;
+            return false;
+        };
+        s.overhang += ComputeOverhangScore(parts[i].tapers, parts[i].origin, parts[i].axis, keep, fitOptions, skip);
+    }
+    // interior emptiness: sample each part's volume just under its surface and measure how far
+    // those points sit from actual skin. A shape that encloses empty space (one fat capsule
+    // spanning the pelvis gap) keeps its surface near some vertex, so underfit and overhang
+    // both miss it; sampling just inside the surface catches the buried cavity without
+    // charging the deep interior of a solid body (the cloud is skin only)
+    if (!parts.empty()) {
+        SpatialHash hash;
+        hash.Build(cloud.p);
+        std::vector<float> interior;
+        const float pi = 3.14159265358979f;
+        for (std::size_t pi = 0; pi < parts.size(); ++pi) {
+            const CapsuleFit& part = parts[pi];
+            // a sample inside another part is not on the union boundary: no invisible wall there
+            auto insideOther = [&](const Vec3& p) {
+                for (std::size_t j = 0; j < parts.size(); ++j)
+                    if (j != pi && SignedDistanceToShape(parts[j], p) < 0.f)
+                        return true;
+                return false;
+            };
+            float sMin = 1e30f, sMax = -1e30f, maxR = 0.f;
+            for (const Taper& t : part.tapers) {
+                sMin = std::min(sMin, t.s0);
+                sMax = std::max(sMax, t.s1);
+                maxR = std::max({maxR, t.r0, t.r1});
+            }
+            if (maxR <= 1e-9f)
+                continue;
+            const Vec3 ref = std::fabs(part.axis.y) < 0.9f ? Vec3{0.f, 1.f, 0.f} : Vec3{1.f, 0.f, 0.f};
+            const Vec3 u = Normalize(Cross(part.axis, ref));
+            const Vec3 v = Cross(part.axis, u);
+            auto sampleRing = [&](float s, float lr) {
+                if (lr <= 1e-9f)
+                    return;
+                for (int j = 0; j < 8; ++j) {
+                    const float th = 2.f * pi * ((float)j + 0.5f) / 8.f;
+                    const Vec3 dir = u * std::cos(th) + v * std::sin(th);
+                    for (const float rf : {0.85f, 0.95f}) { // just under the local surface
+                        const Vec3 p = part.origin + part.axis * s + dir * (lr * rf);
+                        if (SignedDistanceToShape(part, p) >= 0.f || insideOther(p))
+                            continue;
+                        const std::size_t nn = hash.Nearest(p, cloud.p);
+                        if (nn == std::numeric_limits<std::size_t>::max())
+                            continue;
+                        interior.push_back(Length(p - cloud.p[nn]));
+                    }
+                }
+            };
+            if (sMax - sMin > 1e-9f) {
+                for (int i = 0; i < 5; ++i) {
+                    const float s = sMin + (sMax - sMin) * ((float)i + 0.5f) / 5.f;
+                    float lr = 0.f;
+                    for (const Taper& t : part.tapers)
+                        if (s >= t.s0 && s <= t.s1) {
+                            const float x = (t.s1 - t.s0) > 1e-12f ? (s - t.s0) / (t.s1 - t.s0) : 0.f;
+                            lr = t.r0 * (1.f - x) + t.r1 * x;
+                        }
+                    sampleRing(s, lr);
+                }
+            } else {
+                for (const float s : {-0.5f * maxR, 0.f, 0.5f * maxR}) // sphere: off the equator too
+                    sampleRing(s, std::sqrt(std::max(0.f, maxR * maxR - s * s)));
+            }
+        }
+        s.interior = interior.empty() ? 0.f : PercentileValue(interior, fitOptions.overhangPercentile);
+    }
+    s.score = fitOptions.underfitWeight * s.underfit + fitOptions.overhangWeight * s.overhang + fitOptions.interiorWeight * s.interior;
+    return s;
+}
+
+// greedy coverage union: repeatedly anchor at the worst-uncovered cloud point, fit a chain to
+// its neighborhood, and accept the part while the union score improves. Wide flat masses
+// (pelvis: iliac wings + crotch) tile into a few capsules where no single-axis model works;
+// for clean tubes the first part covers the tube and later anchors buy nothing, so the ring
+// path's fit still wins on score. Deterministic throughout.
+CompoundFit FitGreedyUnion(const Cloud& cloud, const FitOptions& fitOptions) {
+    CompoundFit out;
+    const std::size_t n = cloud.p.size();
+    if (n < 48)
+        return out;
+    const Vec3 c0 = ComputeCentroid(cloud.p);
+    std::vector<float> rad(n);
+    for (std::size_t i = 0; i < n; ++i)
+        rad[i] = Length(cloud.p[i] - c0);
+    // neighborhood radius from the cloud's own extent: wide enough to span a wing or lobe,
+    // narrow enough that one part cannot swallow the whole mass
+    const float nbR = std::max(0.03f, 0.55f * PercentileValue(rad, 0.95f));
+
+    // a part may not be much larger than its own data: flat patches make the normal center of
+    // curvature run away (giant spheres enclosing the whole mass)
+    auto sizeOk = [](const CapsuleFit& part, const Cloud& sub) {
+        float partR = 0.f;
+        for (const auto& t : part.tapers)
+            partR = std::max({partR, t.r0, t.r1});
+        if (partR <= 1e-9f)
+            return false;
+        const Vec3 sc = ComputeCentroid(sub.p);
+        std::vector<float> sr(sub.p.size());
+        for (std::size_t i = 0; i < sub.p.size(); ++i)
+            sr[i] = Length(sub.p[i] - sc);
+        return partR <= 1.5f * PercentileValue(sr, 0.9f) + 0.01f;
+    };
+
+    std::vector<CapsuleFit> parts;
+    std::vector<std::vector<int>> partIdx;
+    Score3 cur{1e30f, 0.f, 0.f, 1e30f};
+    std::vector<char> dead(n, 0); // anchors whose fit failed or bought nothing
+    for (int step = 0; step < 2 * fitOptions.maxClusters && parts.size() < (std::size_t)fitOptions.maxClusters; ++step) {
+        int anchor = -1;
+        float bestD = -1.f;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (dead[i])
+                continue;
+            float d = parts.empty() ? rad[i] : 1e30f;
+            if (!parts.empty())
+                for (const CapsuleFit& part : parts)
+                    d = std::min(d, SignedDistanceToShape(part, cloud.p[i]));
+            if (d > bestD) {
+                bestD = d;
+                anchor = (int)i;
+            }
+        }
+        if (anchor < 0)
+            break;
+        std::vector<int> nb;
+        for (std::size_t i = 0; i < n; ++i)
+            if (Length(cloud.p[i] - cloud.p[anchor]) <= nbR)
+                nb.push_back((int)i);
+        CapsuleFit part;
+        Cloud sub;
+        if (nb.size() >= 24) {
+            sub = MakeSubCloud(cloud, nb);
+            part = cloud.hasNormals ? FitNormalAware(sub, fitOptions) : FitPositionsOnly(sub, fitOptions);
+            // flat patch: the normal-aware sphere runs away; a positions-only shape is bounded by the data
+            if (!part.ok || !sizeOk(part, sub))
+                part = FitPositionsOnly(sub, fitOptions);
+        }
+        if (getenv("CSS_CLUSTER_DEBUG")) {
+            std::printf("  [greedy anchor %d  nb %zu  fit ok %d  length %.3f  maxErr %.4f  origin %.3f %.3f %.3f", anchor, nb.size(), part.ok ? 1 : 0,
+                        part.length, part.maxError, part.origin.x, part.origin.y, part.origin.z);
+            for (const auto& t : part.tapers)
+                std::printf("  taper[%.3f..%.3f r %.3f..%.3f]", t.s0, t.s1, t.r0, t.r1);
+            std::printf("\n");
+        }
+        if (!part.ok || !sizeOk(part, sub)) {
+            dead[anchor] = 1;
+            continue;
+        }
+        std::vector<CapsuleFit> cand = parts;
+        cand.push_back(part);
+        std::vector<std::vector<int>> candIdx = partIdx;
+        candIdx.push_back(nb);
+        const Score3 cs = ScoreUnion(cloud, cand, candIdx, fitOptions);
+        if (getenv("CSS_CLUSTER_DEBUG"))
+            std::printf("  [greedy anchor %d  underfit %.4f overhang %.4f interior %.4f score %.4f  cur %.4f%s]\n", anchor, cs.underfit, cs.overhang,
+                        cs.interior, cs.score, cur.score, cs.score < cur.score - 0.005f ? "  ADD" : "");
+        if (cs.score < cur.score - 0.005f) {
+            parts = std::move(cand);
+            partIdx = std::move(candIdx);
+            cur = cs;
+        } else {
+            dead[anchor] = 1;
+        }
+    }
+    if (parts.empty())
+        return out;
+    out.parts = std::move(parts);
+    out.underfit = cur.underfit;
+    out.overhang = cur.overhang;
+    out.score = cur.score;
+    out.ok = true;
+    return out;
+}
+
 // union of a ring (tube) fit plus one tapered-capsule chain per protruding surface
 // region (a bulge). Two-pass: a rough flagging in the base-fit frame (threshold 1.3x
 // the ring median, above the base axis's bulge-induced skew) locates the bulge cells,
 // which are removed before the ring is refitted (positions-only, P90 profile) for a
 // clean frame; a tight pass (1.1x) in the clean frame cuts the bulge shell. Each
 // region's shell gets its own fit and is added greedily while the score improves.
-// No bulge found degenerates to the plain single-cloud fit.
+// No bulge found degenerates to the plain single-cloud fit. A greedy coverage union
+// (FitGreedyUnion) is also tried: for wide flat masses (pelvis) no single-axis model
+// works, and a few neighborhood-fitted capsules tile the region better on the union score.
 CompoundFit FitCloudCompound(const Cloud& cloud, const FitOptions& fitOptions) {
-    struct Score3 {
-        float underfit = 0.f;
-        float overhang = 0.f;
-        float score = 0.f;
-    };
     const auto scoreParts = [&](const std::vector<CapsuleFit>& parts, const std::vector<std::vector<int>>& partIdx) -> Score3 {
-        std::vector<float> uncovered;
-        uncovered.reserve(cloud.p.size());
-        for (const Vec3& v : cloud.p) {
-            float d = 1e30f;
-            for (const CapsuleFit& part : parts)
-                d = std::min(d, SignedDistanceToShape(part, v));
-            uncovered.push_back(std::max(0.f, d));
-        }
-        // per-part overhang: a part is scored only against its own vertices not covered
-        // by the other parts. A part's end cap filling the concave gap to another part
-        // is inside the union (not a poke), but the nearest-vertex tangent test at the
-        // other part's skin would flag it.
-        Score3 s;
-        s.underfit = PercentileValue(uncovered, fitOptions.overhangPercentile);
-        for (std::size_t i = 0; i < parts.size(); ++i) {
-            Cloud keep;
-            keep.p.reserve(partIdx[i].size());
-            if (cloud.hasNormals)
-                keep.n.reserve(partIdx[i].size());
-            for (const int v : partIdx[i]) {
-                bool covered = false;
-                for (std::size_t j = 0; j < parts.size() && !covered; ++j)
-                    if (j != i && SignedDistanceToShape(parts[j], cloud.p[v]) < 0)
-                        covered = true;
-                if (!covered) {
-                    keep.p.push_back(cloud.p[v]);
-                    if (cloud.hasNormals)
-                        keep.n.push_back(cloud.n[v]);
-                }
-            }
-            keep.hasNormals = cloud.hasNormals;
-            auto skip = [&parts, i](const Vec3& p) {
-                for (std::size_t j = 0; j < parts.size(); ++j)
-                    if (j != i && SignedDistanceToShape(parts[j], p) < 0)
-                        return true;
-                return false;
-            };
-            s.overhang += ComputeOverhangScore(parts[i].tapers, parts[i].origin, parts[i].axis, keep, fitOptions, skip);
-        }
-        s.score = fitOptions.underfitWeight * s.underfit + fitOptions.overhangWeight * s.overhang;
-        return s;
+        return ScoreUnion(cloud, parts, partIdx, fitOptions);
     };
     const auto subCloudFit = [&](const std::vector<int>& idx, const FitOptions& opts, bool positionsOnly) {
-        Cloud sub;
-        sub.p.reserve(idx.size());
-        if (cloud.hasNormals)
-            sub.n.reserve(idx.size());
-        for (const int i : idx) {
-            sub.p.push_back(cloud.p[i]);
-            if (cloud.hasNormals)
-                sub.n.push_back(cloud.n[i]);
-        }
-        sub.hasNormals = cloud.hasNormals;
+        const Cloud sub = MakeSubCloud(cloud, idx);
         if (positionsOnly)
             return FitPositionsOnly(sub, opts);
         return cloud.hasNormals ? FitNormalAware(sub, opts) : FitPositionsOnly(sub, opts);
@@ -926,20 +1109,23 @@ CompoundFit FitCloudCompound(const Cloud& cloud, const FitOptions& fitOptions) {
 
     CompoundFit best;
     const CapsuleFit base = cloud.hasNormals ? FitNormalAware(cloud, fitOptions) : FitPositionsOnly(cloud, fitOptions);
-    if (!base.ok)
-        return best;
-    best.parts.push_back(base);
     std::vector<int> allIdx;
     allIdx.reserve(cloud.p.size());
     for (std::size_t i = 0; i < cloud.p.size(); ++i)
         allIdx.push_back((int)i);
-    const Score3 baseScore = scoreParts(best.parts, {allIdx});
-    best.underfit = baseScore.underfit;
-    best.overhang = baseScore.overhang;
-    best.score = baseScore.score;
-    best.ok = true;
-    if (base.length <= 1e-6f)
-        return best; // blob-like: no ring frame to segment
+    if (base.ok) {
+        best.parts.push_back(base);
+        const Score3 baseScore = scoreParts(best.parts, {allIdx});
+        best.underfit = baseScore.underfit;
+        best.overhang = baseScore.overhang;
+        best.score = baseScore.score;
+        best.ok = true;
+    }
+
+    // the ring (tube + bulge) path; needs a non-blob base with an axis to segment around
+    auto runRingPath = [&]() {
+        if (!best.ok || base.length <= 1e-6f)
+            return; // blob-like: no ring frame to segment
 
     // one flagging + region pass in a given frame. The ring baseline is the P10 radius
     // of the s band (the ring band holds the lower quartile even when a bulge covers
@@ -1241,7 +1427,7 @@ CompoundFit FitCloudCompound(const Cloud& cloud, const FitOptions& fitOptions) {
     if (rough.regions.empty()) {
         if (getenv("CSS_COMPOUND_DEBUG"))
             std::printf("  [no bulge regions]\n");
-        return best;
+        return;
     }
     std::vector<int> tubeIdx;
     tubeIdx.reserve(cloud.p.size());
@@ -1249,7 +1435,7 @@ CompoundFit FitCloudCompound(const Cloud& cloud, const FitOptions& fitOptions) {
         if (!rough.excluded[i])
             tubeIdx.push_back((int)i);
     if (tubeIdx.size() < 200)
-        return best;
+        return;
     // the tube fit is positions-only + robust P80: the tube subset holds unflagged
     // bulge points (between the ring and the flag threshold, the top ~20% of the
     // contaminated bins); the ring is the dominant ~70%, so P80 lands in the ring
@@ -1258,7 +1444,7 @@ CompoundFit FitCloudCompound(const Cloud& cloud, const FitOptions& fitOptions) {
     tubeOpts.profilePercentile = std::min(fitOptions.profilePercentile, 0.8f);
     const CapsuleFit tubeFit = subCloudFit(tubeIdx, tubeOpts, true);
     if (!tubeFit.ok)
-        return best;
+        return;
     if (getenv("CSS_COMPOUND_DEBUG")) {
         std::printf("  [tube fit origin %.3f %.3f %.3f  axis %.3f %.3f %.3f  length %.3f  base score %.5f]\n", tubeFit.origin.x,
                    tubeFit.origin.y, tubeFit.origin.z, tubeFit.axis.x, tubeFit.axis.y, tubeFit.axis.z, tubeFit.length,
@@ -1295,16 +1481,7 @@ CompoundFit FitCloudCompound(const Cloud& cloud, const FitOptions& fitOptions) {
         // otherwise) and a chain constrained to the bone frame (a wide flat cap
         // like the calf degenerates its own PCA and normal center of curvature;
         // the bone-axis chain is the right model there); keep the lowest-error
-        Cloud shellCloud;
-        shellCloud.p.reserve(rg.shell.size());
-        if (cloud.hasNormals)
-            shellCloud.n.reserve(rg.shell.size());
-        for (const int i : rg.shell) {
-            shellCloud.p.push_back(cloud.p[i]);
-            if (cloud.hasNormals)
-                shellCloud.n.push_back(cloud.n[i]);
-        }
-        shellCloud.hasNormals = cloud.hasNormals;
+        const Cloud shellCloud = MakeSubCloud(cloud, rg.shell);
         const CapsuleFit rfA = subCloudFit(rg.shell, fitOptions, false);
         const CapsuleFit rfC = FitToFrame(shellCloud, rframe.axis, fitOptions);
         const CapsuleFit* rf = nullptr;
@@ -1364,6 +1541,13 @@ CompoundFit FitCloudCompound(const Cloud& cloud, const FitOptions& fitOptions) {
         best.overhang = cur.overhang;
         best.score = cur.score;
     }
+    };
+    runRingPath();
+
+    // greedy coverage union candidate (wide flat masses: pelvis)
+    const CompoundFit greedy = FitGreedyUnion(cloud, fitOptions);
+    if (greedy.ok && (!best.ok || greedy.score < best.score))
+        best = greedy;
     return best;
 }
 

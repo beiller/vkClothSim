@@ -1,9 +1,16 @@
 #include "collision_shape_solver.h"
 
+#include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
 #include <functional>
+#include <map>
 #include <random>
+#include <sstream>
+#include <string>
+#include <vector>
 
 using namespace css;
 
@@ -377,7 +384,187 @@ void RunCompoundBulgeTest() {
 
 } // namespace
 
-int main() {
+// --cloud <file>: load a dumped bone cloud (header "nV hasNormals", pos line, optional nrm
+// line) and run the compound fit with the gen8_ragdoll options; prints diagnostics + report
+int RunCloudProbe(const char* path) {
+    std::ifstream in(path);
+    if (!in) {
+        std::printf("cannot open %s\n", path);
+        return 1;
+    }
+    int nV = 0, hasNrm = 0;
+    in >> nV >> hasNrm;
+    std::vector<float> pos(3 * (size_t)nV), nrm(hasNrm ? 3 * (size_t)nV : 0);
+    for (auto& v : pos)
+        in >> v;
+    if (hasNrm)
+        for (auto& v : nrm)
+            in >> v;
+    if (!in || nV < 3) {
+        std::printf("bad cloud file %s\n", path);
+        return 1;
+    }
+
+    // diagnostics: bbox, centroid, PCA, normal-depth spread
+    Vec3 mn{1e30f, 1e30f, 1e30f}, mx{-1e30f, -1e30f, -1e30f}, sum{0.f, 0.f, 0.f};
+    for (int i = 0; i < nV; ++i) {
+        const Vec3 p{pos[3 * i], pos[3 * i + 1], pos[3 * i + 2]};
+        mn = {std::min(mn.x, p.x), std::min(mn.y, p.y), std::min(mn.z, p.z)};
+        mx = {std::max(mx.x, p.x), std::max(mx.y, p.y), std::max(mx.z, p.z)};
+        sum = sum + p;
+    }
+    const Vec3 c = sum * (1.f / nV);
+    float xx = 0, yy = 0, zz = 0, xy = 0, xz = 0, yz = 0;
+    for (int i = 0; i < nV; ++i) {
+        const float dx = pos[3 * i] - c.x, dy = pos[3 * i + 1] - c.y, dz = pos[3 * i + 2] - c.z;
+        xx += dx * dx; yy += dy * dy; zz += dz * dz; xy += dx * dy; xz += dx * dz; yz += dy * dz;
+    }
+    std::printf("cloud %s: n %d  bbox %.3f %.3f %.3f\n", path, nV, Length(mx - mn), (mx.x - mn.x) / Length(mx - mn),
+                (mx.y - mn.y) / Length(mx - mn));
+    std::printf("  centroid %.4f %.4f %.4f  var x %.5f y %.5f z %.5f  xy %.5f xz %.5f yz %.5f\n", c.x, c.y, c.z, xx / nV,
+                yy / nV, zz / nV, xy / nV, xz / nV, yz / nV);
+    {
+        std::vector<float> dist(nV);
+        for (int i = 0; i < nV; ++i) {
+            const float dx = pos[3 * i] - c.x, dy = pos[3 * i + 1] - c.y, dz = pos[3 * i + 2] - c.z;
+            dist[i] = std::sqrt(dx * dx + dy * dy + dz * dz);
+        }
+        std::sort(dist.begin(), dist.end());
+        const auto q = [&](float f) { return dist[(size_t)(f * (dist.size() - 1))]; };
+        int beyond5 = 0, beyond8 = 0;
+        for (float d : dist) {
+            if (d > 0.05f)
+                ++beyond5;
+            if (d > 0.08f)
+                ++beyond8;
+        }
+        std::printf("  |v-c| min %.4f P50 %.4f P90 %.4f P99 %.4f max %.4f  n>5cm %d  n>8cm %d\n", dist.front(), q(0.5f), q(0.9f),
+                    q(0.99f), dist.back(), beyond5, beyond8);
+    }
+    if (hasNrm) {
+        std::vector<float> depth(nV);
+        for (int i = 0; i < nV; ++i)
+            depth[i] = (pos[3 * i] - c.x) * nrm[3 * i] + (pos[3 * i + 1] - c.y) * nrm[3 * i + 1] + (pos[3 * i + 2] - c.z) * nrm[3 * i + 2];
+        std::sort(depth.begin(), depth.end());
+        const auto q = [&](float f) { return depth[(size_t)(f * (depth.size() - 1))]; };
+        float mean = 0;
+        for (float d : depth)
+            mean += d;
+        std::printf("  normal depth (centroid) min %.4f P10 %.4f P50 %.4f P90 %.4f max %.4f mean %.4f\n", depth.front(), q(0.1f),
+                    q(0.5f), q(0.9f), depth.back(), mean / nV);
+    }
+
+    // spatial connectivity diagnostic: union-find with link distance h, print component sizes
+    {
+        // ASCII projections: x-y (top) and y-z (side), 48x24 cells
+        const auto plot = [&](int ax, int ay, const char* title) {
+            float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
+            for (int i = 0; i < nV; ++i)
+                for (int k = 0; k < 3; ++k) {
+                    const float v = pos[3 * i + k];
+                    mn[k] = std::min(mn[k], v);
+                    mx[k] = std::max(mx[k], v);
+                }
+            std::printf("  %s (x %.2f..%.2f y %.2f..%.2f z %.2f..%.2f)\n", title, mn[0], mx[0], mn[1], mx[1], mn[2], mx[2]);
+            const int W = 64, Hh = 20;
+            std::vector<char> cells((size_t)W * Hh, 0);
+            for (int i = 0; i < nV; ++i) {
+                const float a = pos[3 * i + ax], b = pos[3 * i + ay];
+                const int ca = (int)((a - mn[ax]) / (mx[ax] - mn[ax] + 1e-9f) * (W - 1));
+                const int cb = (int)((b - mn[ay]) / (mx[ay] - mn[ay] + 1e-9f) * (Hh - 1));
+                cells[(size_t)(Hh - 1 - cb) * W + ca] = 1;
+            }
+            for (int r = 0; r < Hh; ++r) {
+                std::string line;
+                for (int c2 = 0; c2 < W; ++c2)
+                    line += cells[(size_t)r * W + c2] ? "#" : ".";
+                std::printf("  |%s|\n", line.c_str());
+            }
+        };
+        plot(0, 1, "top x-y");
+        plot(1, 2, "side y-z");
+    }
+
+    // spatial connectivity diagnostic: union-find with link distance h, print component sizes
+    {
+        const float h = getenv("CSS_LINK_H") ? (float)atof(getenv("CSS_LINK_H")) : 0.03f;
+        std::vector<int> parent(nV);
+        for (int i = 0; i < nV; ++i)
+            parent[i] = i;
+        const auto find = [&](int a) {
+            while (parent[a] != a) {
+                parent[a] = parent[parent[a]];
+                a = parent[a];
+            }
+            return a;
+        };
+        // grid hash
+        std::map<std::array<int, 3>, std::vector<int>> grid;
+        for (int i = 0; i < nV; ++i) {
+            const auto key = std::array<int, 3>{(int)std::floor(pos[3 * i] / h), (int)std::floor(pos[3 * i + 1] / h),
+                                                 (int)std::floor(pos[3 * i + 2] / h)};
+            grid[key].push_back(i);
+        }
+        for (int i = 0; i < nV; ++i) {
+            const auto key = std::array<int, 3>{(int)std::floor(pos[3 * i] / h), (int)std::floor(pos[3 * i + 1] / h),
+                                                 (int)std::floor(pos[3 * i + 2] / h)};
+            for (int dx = -1; dx <= 1; ++dx)
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dz = -1; dz <= 1; ++dz) {
+                        const auto it = grid.find({key[0] + dx, key[1] + dy, key[2] + dz});
+                        if (it == grid.end())
+                            continue;
+                        for (int j : it->second) {
+                            if (j <= i)
+                                continue;
+                            const float ddx = pos[3 * i] - pos[3 * j], ddy = pos[3 * i + 1] - pos[3 * j + 1],
+                                  ddz = pos[3 * i + 2] - pos[3 * j + 2];
+                            if (ddx * ddx + ddy * ddy + ddz * ddz <= h * h) {
+                                const int ra = find(i), rb = find(j);
+                                if (ra != rb)
+                                    parent[ra] = rb;
+                            }
+                        }
+                    }
+        }
+        std::map<int, std::pair<int, Vec3>> comps; // root -> (count, sum)
+        for (int i = 0; i < nV; ++i) {
+            auto& cp = comps[find(i)];
+            cp.first++;
+            cp.second = cp.second + Vec3{pos[3 * i], pos[3 * i + 1], pos[3 * i + 2]};
+        }
+        std::vector<std::pair<int, Vec3>> sorted;
+        for (auto& [r, cp] : comps)
+            sorted.push_back({cp.first, cp.second * (1.f / cp.first)});
+        std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+        std::printf("  components (h=%.2fcm):", h * 100.f);
+        for (int i = 0; i < (int)sorted.size() && i < 8; ++i)
+            std::printf(" [%d @ %.2f %.2f %.2f]", sorted[i].first, sorted[i].second.x, sorted[i].second.y, sorted[i].second.z);
+        std::printf("\n");
+    }
+
+    FitOptions opts; // gen8_ragdoll kFitOptions
+    opts.profileBins = 64;
+    opts.maxSegments = 8;
+    opts.profilePercentile = 1.0f;
+    opts.sphereAspect = 5.0f;
+    if (getenv("CSS_MAX_CLUSTERS"))
+        opts.maxClusters = atoi(getenv("CSS_MAX_CLUSTERS"));
+    const CompoundFit fit = FitTaperedCapsuleCompound(pos.data(), hasNrm ? nrm.data() : nullptr, (size_t)nV, opts);
+    if (!fit.ok) {
+        std::printf("compound fit failed\n");
+        return 1;
+    }
+    std::printf("compound: %zu parts  underfit %.4f  overhang %.4f  score %.4f\n", fit.parts.size(), fit.underfit, fit.overhang,
+                fit.score);
+    for (const CapsuleFit& p : fit.parts)
+        std::printf("%s", FormatFitReport(p).c_str());
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    if (argc >= 3 && std::string(argv[1]) == "--cloud")
+        return RunCloudProbe(argv[2]);
     std::printf("collision shape solver tests\n");
     RunFrustumTest();
     RunCapsuleTest();
