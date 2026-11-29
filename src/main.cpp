@@ -133,6 +133,7 @@ int main(int argc, char** argv) {
     app.setAsync(!syncSubmit); // async pipeline by default; --sync restores the legacy blocking submit
     initEngine(engine);
     engine.physics.setPhysicsHook([&engine](float sdt) { engine.script.physicsAll(sdt); });
+    engine.physics.setTriggerHook([&engine](const std::vector<TriggerEvent>& evs) { engine.script.triggerEvents(evs); });
     if (engine.xr) {
         engine.xrSession = engine.xr->init(app);
         if (engine.xrSession) {

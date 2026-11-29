@@ -114,21 +114,12 @@ entt::entity spawnVrRoot(entt::registry& reg) {
 }
 
 void spawnControllers(Engine& w) {
-    std::string err;
-    const entt::entity geom = w.script.callMeshGen("capsule", {{"halfLen", 0.06}, {"radius", 0.03}}, err);
-    if (geom == entt::null) {
-        std::fprintf(stderr, "3dsim: controller grip geometry: %s\n", err.c_str());
-        std::exit(1);
-    }
-    const entt::entity gripMat = spawnMaterial(w.reg, V3{0.9f, 0.75f, 0.2f}, 0.0f, 0.4f, V3{0.0f, 0.0f, 0.0f});
     for (int h = 0; h < 2; ++h) {
         entt::entity e = w.reg.create();
         w.reg.emplace<Transform>(e, V3{0, 0, 0}, Quat{1, 0, 0, 0});
         if (const entt::entity root = findMarker<VrRoot>(w.reg); root != entt::null)
             w.reg.emplace<Parent>(e, root);
         w.reg.emplace<ControllerInput>(e, ControllerInput{h});
-        w.reg.emplace<Renderable>(e, geom);
-        w.reg.emplace<MaterialRef>(e, gripMat);
         setName(w.reg, e, h == 0 ? "controller L" : "controller R");
     }
 }

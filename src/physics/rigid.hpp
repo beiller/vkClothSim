@@ -12,6 +12,7 @@
 
 #include "ecs.hpp"
 #include "math.hpp"
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -51,12 +52,15 @@ public:
     const JPH::Shape* shape(const entt::registry& reg, entt::entity e);
     void watch(entt::registry& reg);
     void setExcludes(entt::entity a, entt::entity b, bool on);
+    // drain sensor enter/exit events queued by the contact listener during the last step
+    void takeTriggerEvents(std::vector<TriggerEvent>& out);
 
 private:
     struct Applied {
         RigidBody body;
         uint64_t shapeHash = 0;
         bool kinematic = false;
+        bool sensor = false; // last-applied KinematicBody.sensor
         int sleep = -1; // last-applied sleep command: -1 unknown (new body, active), 0 awake, 1 asleep
     };
     std::vector<ColliderDesc> colliderDescs(const entt::registry& reg,
@@ -64,7 +68,8 @@ private:
     static JPH::ShapeRefC buildShape(const std::vector<ColliderDesc>& colliders, const V3& scale);
     void buildBody(entt::entity e, const std::vector<ColliderDesc>& colliders, const RigidBody& body,
                    const Transform& t);
-    void buildKinematic(entt::entity e, const std::vector<ColliderDesc>& colliders, const Transform& t, int layer);
+    void buildKinematic(entt::entity e, const std::vector<ColliderDesc>& colliders, const Transform& t, int layer,
+                        bool sensor);
     bool makeJoint(entt::entity e, const Joint& j);
     bool makeSixDofJoint(entt::entity e, const SixDofJoint& j);
     void releaseJoint(int idx);
@@ -73,7 +78,7 @@ private:
     void syncScalars(entt::entity e, const RigidBody& rb);
     void rebuildBody(entt::entity e, const entt::registry& reg, const RigidBody& rb, const Transform& t);
     void rebuildKinematic(entt::entity e, const entt::registry& reg, const std::vector<entt::entity>& cols,
-                          const Transform& t, int layer);
+                          const Transform& t, int layer, bool sensor);
     std::vector<entt::entity> affectedJoints(JPH::BodyID id) const;
     void rejoinJoints(const std::vector<entt::entity>& list, const entt::registry& reg);
     void onBodyDestroyed(entt::registry&, entt::entity e);
@@ -117,4 +122,40 @@ private:
     std::unordered_set<entt::entity> m_forceSleep;
     JPH::Ref<ExcludeFilter> m_excludeFilter;
     std::unordered_map<entt::entity, std::unordered_set<entt::entity>> m_excludes;
+
+    // sensor (trigger) contacts: Jolt fires these from worker threads during step with all bodies
+    // locked, so they only queue events here; the main thread drains them after step()
+    class TriggerListener final : public JPH::ContactListener {
+    public:
+        RigidScene* s = nullptr;
+        void OnContactAdded(const JPH::Body& b1, const JPH::Body& b2, const JPH::ContactManifold&,
+                            JPH::ContactSettings&) override {
+            s->onSensorAdded(b1, b2);
+        }
+        void OnContactRemoved(const JPH::SubShapeIDPair& p) override { s->onSensorRemoved(p.GetBody1ID(), p.GetBody2ID()); }
+    };
+    struct PairKey {
+        JPH::BodyID a, b; // sorted
+        bool operator==(const PairKey& o) const { return a == o.a && b == o.b; }
+    };
+    struct PairKeyHash {
+        size_t operator()(const PairKey& k) const {
+            const uint64_t x = (uint64_t(k.a.GetIndexAndSequenceNumber()) << 32) | k.b.GetIndexAndSequenceNumber();
+            return std::hash<uint64_t>{}(x);
+        }
+    };
+    struct SensorPair {
+        entt::entity trigger = entt::null;
+        entt::entity other = entt::null;
+        int count = 0; // active sub-shape pairs (a compound zone can touch one body through several)
+    };
+    static PairKey pairKey(const JPH::BodyID& id1, const JPH::BodyID& id2) {
+        return id1 < id2 ? PairKey{id1, id2} : PairKey{id2, id1};
+    }
+    void onSensorAdded(const JPH::Body& b1, const JPH::Body& b2);
+    void onSensorRemoved(const JPH::BodyID& id1, const JPH::BodyID& id2);
+    TriggerListener m_listener;
+    std::mutex m_evMu;
+    std::vector<TriggerEvent> m_events;
+    std::unordered_map<PairKey, SensorPair, PairKeyHash> m_sensorPairs;
 };

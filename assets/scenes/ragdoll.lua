@@ -14,36 +14,11 @@ local json = require "json"
 
 local M = {}
 
-M.RAD = math.pi / 180
-
 -- wrap a geometry table in a Geometry entity (Renderable.geom takes an entity)
 function M.geom(t)
     local g = scene.entity()
     scene.replace(g, "Geometry", t)
     return g
-end
-
--- Daz Genesis 8 per-bone rotation limits (degrees -> radians); missing file = joints stay fully stiff.
--- paths: candidate file paths to try in order; tag: prefix for the warning print.
--- returns { boneName = { x = {min,max}, y = ..., z = ... } }
-function M.loadLimits(paths, tag)
-    for _, p in ipairs(paths) do
-        local f = io.open(p)
-        if f then
-            local data = json.decode(f:read("*a"))
-            f:close()
-            local out = {}
-            for name, ax in pairs(data) do
-                -- Daz is left-handed: positive angles run opposite to the scene's right-handed axes, so flip all three
-                out[name] = { x = { -ax.x[2] * M.RAD, -ax.x[1] * M.RAD },
-                              y = { -ax.y[2] * M.RAD, -ax.y[1] * M.RAD },
-                              z = { -ax.z[2] * M.RAD, -ax.z[1] * M.RAD } }
-            end
-            return out
-        end
-    end
-    print(tag .. ": bone limits file not found, joints stay fully stiff")
-    return {}
 end
 
 -- group every skinned vertex into the cloud of each bone it weights onto (single pass)
@@ -62,6 +37,7 @@ local function valid_material(meshMaterialsCollisionShapes, materialName)
     return false
 end
 
+-- meshMaterialsCollisionShapes - a list of material names to be filtered when looking up vertex, nil will load all vertex
 function M.boneClouds(skel, weightThreshold, meshMaterialsCollisionShapes)
     local clouds = {}
     for _, me in ipairs(skel.meshes) do
@@ -299,23 +275,18 @@ M.kFitOptions = { profile_bins = 64, max_segments = 1, profile_percentile = 1.0,
                   sphere_aspect = 5.0, max_clusters = 1 }
 M.kDebugVisuals = false
 
-local kLimitsPaths = { "assets/local/genesis8_bone_limits.json", "local/genesis8_bone_limits.json" }
-
 -- sub-ragdoll for a named bone set (hands/feet): one RigidBody + weld per bone; parents outside
--- the set resolve against boneEnt. Returns { bodies = { l, r }, joints = { l, r }, jointsByName = { l, r }, limits }
-function M.createSubRagdoll(ch, char_prefix, boneEnt, boneNames, tag, opts, meshMaterialsCollisionShapes)
+function M.createSubRagdoll(ch, char_prefix, boneEnt, boneNames, tag, limits, opts, meshMaterialsCollisionShapes)
     opts = opts or {}
     local tone = { freq = opts.tone and opts.tone.freq or M.kToneFreq,
                    damp = opts.tone and opts.tone.damp or M.kToneDamp,
                    grip = opts.tone and opts.tone.grip or M.kGripTorque }
-
     local skelEnt = scene.find_components("Skeleton", ch)[1]
     assert(skelEnt, tag .. ": no skeleton under the character root")
     local skel = scene.component(skelEnt, "Skeleton")
 
     -- captured before any bodies exist: attachBone reparents the gltf bones under the new rigid
     -- bodies, so the skeleton-ancestor walk only works while the original hierarchy is intact
-    local kLimits = M.loadLimits(kLimitsPaths, tag)
     local kJoints = M.buildJoints(skel)
     local jointBy = {}
     for _, j in ipairs(kJoints) do
@@ -329,7 +300,7 @@ function M.createSubRagdoll(ch, char_prefix, boneEnt, boneNames, tag, opts, mesh
         fitOptions = opts.fitOptions or M.kFitOptions
     })
     -- one RigidBody per fitted bone, kept in two lists (left / right)
-    local bodies, bodyBy = { l = {}, r = {} }, {}
+    local bodyBy = {}
     for _, f in ipairs(kFits) do
         local body = M.makeBoneBody(f, {
             material = opts.material,
@@ -339,32 +310,26 @@ function M.createSubRagdoll(ch, char_prefix, boneEnt, boneNames, tag, opts, mesh
             mass = opts.mass or 0
          })
         bodyBy[f.name] = body
-        bodies[f.name:sub(1, 1)][f.name] = body -- "l..." / "r..."
         -- reparent the character's skinned bone under the rigid body so the skin follows
         M.attachBone(body, scene.get_entity(char_prefix .. f.name))
     end
 
-    local joints = { l = {}, r = {} }
-    local jointsByName = { l = {}, r = {} }
+    local jointsBy = {}
     for _, f in ipairs(kFits) do
         local j = jointBy[f.name]
         if not j then
             print(tag .. ": no skeleton joint for '" .. f.name .. "', left free")
         else
-            local parentBody = bodies.l[j.parent] or bodies.r[j.parent] or boneEnt[j.parent]
+            local parentBody = bodyBy[j.parent] or (boneEnt and boneEnt[j.parent])
             if not parentBody then
                 print(tag .. ": '" .. f.name .. "' has no body for parent '" .. j.parent .. "', left free")
             else
-                local sname = f.name:sub(1, 1)
-                local w = M.makeWeld(bodyBy[f.name], parentBody, j, kLimits[f.name], tone)
-                joints[sname][#joints[sname] + 1] = w
-                jointsByName[sname][f.name] = w
+                local w = M.makeWeld(bodyBy[f.name], parentBody, j, limits[f.name], tone)
+                jointsBy[f.name] = w
             end
         end
     end
-
-    print(tag .. ": " .. #kFits .. " bones in " .. (#joints.l + #joints.r) .. " joints")
-    return { bodies = bodies, joints = joints, jointsByName = jointsByName, limits = kLimits }
+    return { jointsBy = jointsBy, bodyBy = bodyBy }
 end
 
 return M

@@ -897,7 +897,7 @@ static int lAttachScript(lua_State* L) {
     auto* p = w.reg.try_get<LuaScript>(e);
     LuaScript& ls = p ? *p : w.reg.emplace<LuaScript>(e);
     if (ls.ready) {
-        self->destroyScript(ls.inst, ls.params, ls.onReady, ls.animate, ls.physics);
+        self->destroyScript(ls.inst, ls.params, ls.onReady, ls.animate, ls.physics, ls.triggerEnter, ls.triggerExit);
         ls = LuaScript{};
     }
     ls.file = file;

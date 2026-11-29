@@ -12,7 +12,7 @@ local S
 
 local kWalkSpeed = 2.0     -- m/s
 local kRunMul = 2.25       -- shift multiplier (-> 7 m/s)
-local kJumpVel = 6         -- m/s (impulse = mass * this)
+local kJumpVel = 4         -- m/s (impulse = mass * this)
 local kStepVel = 2.8       -- m/s step-up nudge
 local kMaxLead = 0.15      -- max ghost lead over the capsule (wall gap cap, meters)
 local kGroundEps = 0.05    -- foot window (m): grounded if the capsule bottom is within this of a surface
@@ -47,8 +47,8 @@ local function spawnRig(pos, mass)
     return e.char_rb, e.char_ghost
 end
 
--- o: { rb?, ghost?, alien?, pos?, mass?, drop? } - if rb/ghost are omitted the full rig is spawned at
--- o.pos (default {0, 0.8, 0}); alien is parented under rb preserving world placement; drop = capsule
+-- o: { rb?, ghost?, char?, pos?, mass?, drop? } - if rb/ghost are omitted the full rig is spawned at
+-- o.pos (default {0, 0.8, 0}); char is parented under rb preserving world placement; drop = capsule
 -- center-to-bottom distance (defaults to halfLen + radius). Returns { rb = entity, ghost = entity }.
 function M.setup(o)
     o = o or {}
@@ -58,12 +58,12 @@ function M.setup(o)
         o.rb, o.ghost = rb, ghost -- the rest of setup references o.rb/o.ghost
     end
     S = { rb = rb, ghost = ghost, mass = o.mass or 70, drop = o.drop or (kCapsHalfLen + kCapsRadius) }
-    if o.alien then
-        local ap = scene.get_pose(o.alien)
+    if o.char then
+        local ap = scene.get_pose(o.char)
         local rp = scene.get_pose(o.rb)
-        local off = o.alienOffset or { 0, 0, 0 }
-        scene.replace(o.alien, "Parent", { e = o.rb })
-        scene.replace(o.alien, "Transform", { pos = { ap.pos[1] - rp.pos[1] + off[1], ap.pos[2] - rp.pos[2] + off[2],
+        local off = { 0, 0, 0 }
+        scene.replace(o.char, "Parent", { e = o.rb })
+        scene.replace(o.char, "Transform", { pos = { ap.pos[1] - rp.pos[1] + off[1], ap.pos[2] - rp.pos[2] + off[2],
             ap.pos[3] - rp.pos[3] + off[3] } })
     end
     local p = scene.get_pose(o.rb).pos

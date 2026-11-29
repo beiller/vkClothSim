@@ -16,6 +16,8 @@ local laserMatL = nil
 local markerGeom = nil
 local laserGeom = nil
 local anchorShape = nil
+local anchorGeom = nil
+local anchorMat = nil
 local lasers = {} -- hand -> laser entity, parented to that hand's grip mesh
 local kSpeed = 2.0
 local kDead = 0.12
@@ -61,6 +63,10 @@ function _on_ready(self)
     laserMatL = material("laser L", {0.05, 0.8, 1}, 0, 1, {0.05, 2.5, 3})
     anchorShape = scene.entity()
     scene.replace(anchorShape, "CapsuleShape", { halfLen = 0.06, radius = 0.03 })
+    -- grab volume visual: same capsule dims as the collider, rendered on the anchor itself so it
+    -- matches the collision shape exactly (both are Y-axis capsules centered on the aim pose)
+    anchorGeom = geom(mesh.capsule({ halfLen = 0.06, radius = 0.03 }))
+    anchorMat = material("grab_anchor", {0.9, 0.75, 0.2}, 0.0, 0.4)
 end
 
 -- place a small sphere on the grabbed body, at the joint anchor; the marker is a child of
@@ -142,6 +148,8 @@ local function ensureAnchor()
     local aCol = scene.entity()
     scene.replace(aCol, "Collider", { shape = anchorShape })
     scene.replace(handAnchor, "KinematicBody", { colliders = { aCol } })
+    scene.replace(handAnchor, "Renderable", { geom = anchorGeom })
+    scene.replace(handAnchor, "MaterialRef", { material = anchorMat })
 end
 
 -- per step: drive the anchor from the right hand's aim pose (inactive: it stays put)

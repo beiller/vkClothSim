@@ -203,7 +203,6 @@ bool SceneScript::loadMeshStdlib(std::string& err) {
         return false;
     lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
     lua_setglobal(L, "mesh");
-    m_geomModule = ref;
     return true;
 }
 
@@ -214,39 +213,6 @@ void SceneScript::loadTestStdlib() {
         return;
     lua_rawgeti(L, LUA_REGISTRYINDEX, ref);
     lua_setglobal(L, "t");
-}
-
-entt::entity SceneScript::callMeshGen(const std::string& gen, const std::vector<std::pair<std::string, double>>& params,
-                                     std::string& err) {
-    if (m_geomModule < 0) {
-        err = "no geometry module (scenes/mesh not loaded)";
-        return entt::null;
-    }
-    lua_rawgeti(L, LUA_REGISTRYINDEX, m_geomModule);
-    lua_getfield(L, -1, gen.c_str());
-    if (!lua_isfunction(L, -1)) {
-        err = "no mesh generator '" + gen + "' in geometry module";
-        lua_pop(L, 2);
-        return entt::null;
-    }
-    LuaTable t(L, (int)params.size(), 0);
-    for (const auto& [k, v] : params)
-        t.setNum(k.c_str(), v);
-    if (lua_pcall(L, 1, 1, 0) != LUA_OK) {
-        err = lua_tostring(L, -1) ? lua_tostring(L, -1) : "unknown error";
-        std::fprintf(stderr, "3dsim: mesh %s: %s\n", gen.c_str(), err.c_str());
-        lua_pop(L, 2);
-        return entt::null;
-    }
-    Mesh m = readGeom(L, lua_absindex(L, -1), err);
-    lua_pop(L, 2);
-    if (!err.empty()) {
-        std::fprintf(stderr, "3dsim: mesh %s: %s\n", gen.c_str(), err.c_str());
-        return entt::null;
-    }
-    entt::entity ge = w().reg.create();
-    w().reg.emplace<Geometry>(ge, Geometry{m});
-    return ge;
 }
 
 void SceneScript::buildUi(const nlohmann::json& spec) {
@@ -342,10 +308,58 @@ bool SceneScript::callHook(int fnRef, int instRef, float dt) {
     return true;
 }
 
-void SceneScript::destroyScript(int inst, int params, int onReady, int animate, int physics) {
-    for (int ref : {inst, params, onReady, animate, physics})
+void SceneScript::destroyScript(int inst, int params, int onReady, int animate, int physics, int triggerEnter,
+                                int triggerExit) {
+    for (int ref : {inst, params, onReady, animate, physics, triggerEnter, triggerExit})
         if (ref > 0)
             dropRef(ref);
+}
+
+bool SceneScript::callTrigger(int fnRef, int instRef, entt::entity other) {
+    lua_rawgeti(L, LUA_REGISTRYINDEX, fnRef);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, instRef);
+    luaPushEnt(L, other);
+    if (lua_pcall(L, 2, 0, 0) != LUA_OK) {
+        if (std::ranges::find(m_errored, fnRef) == m_errored.end()) {
+            m_errored.push_back(fnRef);
+            reportError("script hook");
+        } else {
+            lua_pop(L, 1);
+        }
+        return false;
+    }
+    return true;
+}
+
+void SceneScript::triggerEvents(const std::vector<TriggerEvent>& evs) {
+    if (!L)
+        return;
+    struct Call {
+        entt::entity e;
+        int fn;
+        int inst;
+        entt::entity other;
+        int LuaScript::* field;
+    };
+    std::vector<Call> calls;
+    for (const auto& ev : evs) {
+        const auto* ls = w().reg.try_get<LuaScript>(ev.trigger);
+        if (!ls || !ls->ready)
+            continue;
+        const int fn = ev.enter ? ls->triggerEnter : ls->triggerExit;
+        if (fn <= 0)
+            continue;
+        calls.push_back({ev.trigger, fn, ls->inst, ev.other,
+                         ev.enter ? &LuaScript::triggerEnter : &LuaScript::triggerExit});
+    }
+    for (auto& c : calls) {
+        if (callTrigger(c.fn, c.inst, c.other))
+            continue;
+        if (auto* ls = w().reg.try_get<LuaScript>(c.e)) { // a hook may attach/destroy scripts: re-fetch
+            dropRef(c.fn);
+            ls->*c.field = -1;
+        }
+    }
 }
 
 static bool parseVarUrl(const std::string& url, std::string& name, std::string& path) {
@@ -449,13 +463,15 @@ void SceneScript::callUrl(const std::string& url, entt::entity arg) {
 
 void SceneScript::onScriptDestroy(entt::registry& reg, entt::entity e) {
     if (const auto* ls = reg.try_get<LuaScript>(e))
-        destroyScript(ls->inst, ls->params, ls->onReady, ls->animate, ls->physics);
+        destroyScript(ls->inst, ls->params, ls->onReady, ls->animate, ls->physics, ls->triggerEnter, ls->triggerExit);
 }
 
 /// script-instance | per-attach instance table passed as self to every hook; fields: entity (the attached entity), params (the table passed to scene.attach_script, when given); its __index metatable is the module, so module functions act as methods and inst fields hold per-instance state
 /// script-hook _on_ready(inst) | called once when the attached module has loaded
 /// script-hook _animate(inst, dt) | called every frame with the frame delta time in seconds
 /// script-hook _physics(inst, dt) | called every physics tick (fixed rate, default 60 Hz, --phys-hz) before the Jolt step, with the tick dt; the place to write kinematic poses
+/// script-hook _on_trigger_enter(inst, other) | called when a body enters this entity's sensor volume (KinematicBody.sensor = true); other is the entering entity; edge-triggered, once per entry
+/// script-hook _on_trigger_exit(inst, other) | called when a body leaves that sensor volume
 int SceneScript::activateOne(entt::entity e) {
     if (!w().reg.valid(e))
         return -1;
@@ -487,7 +503,7 @@ int SceneScript::activateOne(entt::entity e) {
     lua_setfield(L, -2, "__index");
     lua_setmetatable(L, -2);
     const int instRef = newRef(L, -1);
-    int onReadyRef = -1, animateRef = -1, physicsRef = -1;
+    int onReadyRef = -1, animateRef = -1, physicsRef = -1, triggerEnterRef = -1, triggerExitRef = -1;
     const auto grab = [this, mod](const char* name, int& out) {
         lua_rawgeti(L, LUA_REGISTRYINDEX, mod);
         lua_getfield(L, -1, name);
@@ -498,6 +514,8 @@ int SceneScript::activateOne(entt::entity e) {
     grab("_on_ready", onReadyRef);
     grab("_animate", animateRef);
     grab("_physics", physicsRef);
+    grab("_on_trigger_enter", triggerEnterRef);
+    grab("_on_trigger_exit", triggerExitRef);
     lua_pop(L, 2);
     auto* ls = w().reg.try_get<LuaScript>(e);
     if (!ls) {
@@ -505,6 +523,8 @@ int SceneScript::activateOne(entt::entity e) {
         dropRef(onReadyRef);
         dropRef(animateRef);
         dropRef(physicsRef);
+        dropRef(triggerEnterRef);
+        dropRef(triggerExitRef);
         return -1;
     }
     ls->mod = mod;
@@ -520,6 +540,8 @@ int SceneScript::activateOne(entt::entity e) {
         dropRef(onReadyRef);
         dropRef(animateRef);
         dropRef(physicsRef);
+        dropRef(triggerEnterRef);
+        dropRef(triggerExitRef);
         return -1;
     }
     if (!ok) {
@@ -528,13 +550,18 @@ int SceneScript::activateOne(entt::entity e) {
         dropRef(onReadyRef);
         dropRef(animateRef);
         dropRef(physicsRef);
+        dropRef(triggerEnterRef);
+        dropRef(triggerExitRef);
         ls->inst = ls->params = ls->onReady = ls->animate = ls->physics = -1;
+        ls->triggerEnter = ls->triggerExit = -1;
         return -1;
     }
     syncVars(w().reg, false);
     ls->onReady = onReadyRef;
     ls->animate = animateRef;
     ls->physics = physicsRef;
+    ls->triggerEnter = triggerEnterRef;
+    ls->triggerExit = triggerExitRef;
     ls->ready = true;
     return instRef;
 }
@@ -734,7 +761,6 @@ void SceneScript::shutdown() {
     m_refs.clear();
     m_errored.clear();
     m_modules.clear();
-    m_geomModule = -1;
     lua_close(L);
     L = nullptr;
     m_w = nullptr;

@@ -24,7 +24,7 @@ local defaultOpts = {
         sphere_aspect = 5.0,
         max_clusters = 1
     },
-    debugVisuals = true,
+    debugVisuals = false,
     mass = 0.04
 }
 
@@ -46,20 +46,25 @@ local function excludeShin(boneEnt, side, bodies)
 end
 
 -- the foot sub-ragdoll: one RigidBody + weld per bone; parents outside the set resolve against boneEnt
-local function createFootRig(ch, prefix, boneEnt, materials)
-    local data = rag.createSubRagdoll(ch, prefix, boneEnt, footBoneNames(), "feet", defaultOpts, materials)
-    excludeShin(boneEnt, "l", data.bodies)
-    excludeShin(boneEnt, "r", data.bodies)
+local function createFootRig(ch, prefix, boneEnt, limits, materials)
+    local data = rag.createSubRagdoll(ch, prefix, boneEnt, footBoneNames(), "feet", limits, defaultOpts, materials)
+    local bodiesBySide = {l = {}, r = {}}
+    for k, body in pairs(data.bodyBy) do
+        bodiesBySide[k:sub(1, 1)][k] = body
+    end
+
+    excludeShin(boneEnt, "l", bodiesBySide)
+    excludeShin(boneEnt, "r", bodiesBySide)
     -- toes of a side overlap at rest: every bone ignores its fellows
-    rag.excludeCollisions(data.bodies.l)
-    rag.excludeCollisions(data.bodies.r)
+    rag.excludeCollisions(bodiesBySide.l)
+    rag.excludeCollisions(bodiesBySide.r)
     return data
 end
 
 -- attached-script mode: build the rig and reserve a tab in the shared window for foot controls
 function _on_ready(self)
     local p = self.params
-    createFootRig(p.ch, p.prefix, p.boneEnt, p.materials)
+    createFootRig(p.ch, p.prefix, p.boneEnt, p.limits, p.materials)
     local tab = uib.tab(p.win, "feet")
     uib.text(tab, "Toes")
 end

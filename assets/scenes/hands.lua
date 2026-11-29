@@ -32,7 +32,7 @@ local defaultOpts = {
         sphere_aspect = 5.0,
         max_clusters = 1
     },
-    debugVisuals = true,
+    debugVisuals = false,
     mass = 0.04
 }
 
@@ -56,22 +56,34 @@ local function handBoneNames()
 end
 
 -- the hand sub-ragdoll: one RigidBody + weld per bone; parents outside the set resolve against boneEnt
-function createHandRig(ch, prefix, boneEnt, materials)
-    local data = rag.createSubRagdoll(ch, prefix, boneEnt, handBoneNames(), "hands", defaultOpts, materials)
-    jointsByName = data.jointsByName
-    kLimits = data.limits
+function createHandRig(ch, prefix, boneEnt, limits, materials)
+    local data = rag.createSubRagdoll(ch, prefix, boneEnt, handBoneNames(), "hands", limits, defaultOpts, materials)
+    local jointsBySide = {l = {}, r = {}}
+    for k, joint in pairs(data.jointsBy) do
+        if jointsBySide[k:sub(1, 1)] then
+            jointsBySide[k:sub(1, 1)][k] = joint
+        end
+    end
+    jointsByName = jointsBySide
+    kLimits = limits
     -- fingers of a side overlap at rest: every bone ignores its fellows
 
     local excludeBodies = {
         l = {}, r = {}
     }
-    for k, v in pairs(data.bodies.l) do excludeBodies.l[k] = v end
-    for k, v in pairs(data.bodies.r) do excludeBodies.r[k] = v end
+    local bodiesBySide = {l = {}, r = {}}
+    for k, body in pairs(data.bodyBy) do
+        if bodiesBySide[k:sub(1, 1)] then
+            bodiesBySide[k:sub(1, 1)][k] = body
+        end
+    end
+
+    for k, v in pairs(bodiesBySide.l) do excludeBodies.l[k] = v end
+    for k, v in pairs(bodiesBySide.r) do excludeBodies.r[k] = v end
     excludeBodies.l[#excludeBodies.l + 1] = boneEnt['lForearmTwist']
     excludeBodies.r[#excludeBodies.r + 1] = boneEnt['rForearmTwist']
     rag.excludeCollisions(excludeBodies.l)
     rag.excludeCollisions(excludeBodies.r)
-    return data
 end
 
 local function setHand(side, g, hz)
@@ -100,7 +112,7 @@ end
 -- attached-script mode: build the rig and draw its controls into the shared window
 function _on_ready(self)
     local p = self.params
-    createHandRig(p.ch, p.prefix, p.boneEnt, p.materials)
+    createHandRig(p.ch, p.prefix, p.boneEnt, p.limits, p.materials)
     local url = scene.name(self.entity) .. ".LuaScript."
     local tab = uib.tab(p.win, "hands")
     uib.text(tab, "Grasp")

@@ -28,6 +28,10 @@ void PhysicsServer::update(entt::registry& reg, float dt) {
     });
 
     m_joltMs += msBetween(t0, std::chrono::steady_clock::now());
+    std::vector<TriggerEvent> evs;
+    m_scene.takeTriggerEvents(evs);
+    if (!evs.empty() && m_triggerHook)
+        m_triggerHook(evs);
 }
 
 RayHit PhysicsServer::raycast(const V3& origin, const V3& dir, float maxDist,

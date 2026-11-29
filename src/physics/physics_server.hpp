@@ -9,6 +9,8 @@ public:
     RigidScene& scene() { return m_scene; }
     void init();
     void setPhysicsHook(std::function<void(float)> fn) { m_hook = std::move(fn); }
+    // sensor enter/exit events, called on the main thread right after each Jolt step
+    void setTriggerHook(std::function<void(const std::vector<TriggerEvent>&)> fn) { m_triggerHook = std::move(fn); }
     void update(entt::registry& reg, float dt);
     // Per-frame render-rate pose: lerp(prevTick, currTick, alpha) into dynamic bodies' Transforms.
     void interpolatePoses(entt::registry& reg, float alpha) { m_scene.interpolateInto(reg, alpha); }
@@ -27,5 +29,6 @@ public:
 private:
     RigidScene m_scene;
     std::function<void(float)> m_hook;
+    std::function<void(const std::vector<TriggerEvent>&)> m_triggerHook;
     float m_joltMs = 0.0f;
 };

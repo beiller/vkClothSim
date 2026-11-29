@@ -212,6 +212,8 @@ static const FieldDesc kKinematicBody[] = {
     {"colliders", OFF(KinematicBody, colliders), FieldKind::EntArr},
     /// collision object layer 0..7; 7 (kLayerOff) disables all collisions for the body
     {"layer", OFF(KinematicBody, layer), FieldKind::SliderI, 0.0f, kNumLayers - 1.0f},
+    /// trigger (sensor) volume: fires _on_trigger_enter/_on_trigger_exit on its script, no collision response
+    {"sensor", OFF(KinematicBody, sensor), FieldKind::Checkbox},
 };
 /// CapsuleShape | capsule collider shape: halfLen + radius
 static const FieldDesc kCapsuleShape[] = {

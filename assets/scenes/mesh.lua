@@ -426,7 +426,7 @@ end
 -- opts = { pos = {x,y,z}, quat = {x,y,z,w}, len }; returns the root entity (parent it to follow a body)
 function createAxis(opts)
     local len = opts and opts.len or 0.4
-    local root = scene.entity()
+    local root = scene.entity(opts.name)
     scene.replace(root, "Transform", { pos = (opts and opts.pos) or { 0, 0, 0 },
                                      quat = (opts and opts.quat) or { 0, 0, 0, 1 } })
     local axes = {

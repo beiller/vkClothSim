@@ -56,6 +56,8 @@ struct LuaScript {
     int onReady = -1;
     int animate = -1;
     int physics = -1;
+    int triggerEnter = -1;
+    int triggerExit = -1;
     bool ready = false;
     // C++ mirror of the script module's top-level fields: URL bind targets ("name.LuaScript.var").
     // Numbers are stored as float (dotted keys for nested tables); 3/4-number tables get a
@@ -246,6 +248,15 @@ struct KinematicBody {
     /// collision object layer, 0..7 (default 1; 2 = UI window; a layer only collides with its own layer;
     /// 7 = kLayerOff: collides with nothing)
     int layer = 1;
+    /// trigger (sensor) volume: reports enter/exit contacts to its script, no collision response
+    bool sensor = false;
+};
+
+/// a body crossed the boundary of a sensor volume (KinematicBody.sensor)
+struct TriggerEvent {
+    entt::entity trigger = entt::null; // the sensor entity (its script gets the hooks)
+    entt::entity other = entt::null;   // the body that crossed
+    bool enter = false;                // true = entered, false = exited
 };
 
 struct MouseInput {

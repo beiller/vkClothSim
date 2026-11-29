@@ -31,6 +31,7 @@ for spec in \
     "force_check|245" \
     "sixdof|155" \
     "layer_check|405" \
+    "trigger_check|90" \
     "vr_grab_check|40" \
     "tcap_check|300" \
     "rope_check|130" \

@@ -83,6 +83,8 @@ void RigidScene::init() {
 
     m_phys = new JPH::PhysicsSystem();
     m_phys->Init(1024, 0, 1024, 2048, *m_bpl, *m_ovb, *m_pair);
+    m_listener.s = this;
+    m_phys->SetContactListener(&m_listener);
     m_excludeFilter = new ExcludeFilter();
     m_excludeFilter->s = this;
 }
@@ -98,6 +100,11 @@ void RigidScene::reset() {
     m_applied.clear();
     m_forceSleep.clear();
     m_excludes.clear();
+    {
+        std::lock_guard lk(m_evMu);
+        m_events.clear();
+        m_sensorPairs.clear();
+    }
     for (int i = (int)m_joints.size() - 1; i >= 0; --i)
         releaseJoint(i);
     m_joints.clear();
@@ -153,12 +160,13 @@ void RigidScene::buildBody(entt::entity e, const std::vector<ColliderDesc>& coll
 }
 
 void RigidScene::buildKinematic(entt::entity e, const std::vector<ColliderDesc>& colliders, const Transform& t,
-                                int layer) {
+                                int layer, bool sensor) {
     if (colliders.empty())
         return;
     auto& bi = m_phys->GetBodyInterface();
     JPH::BodyCreationSettings cs(buildShape(colliders, t.scale), JPH::RVec3(t.pos.x, t.pos.y, t.pos.z), jQuat(t.quat),
                                  JPH::EMotionType::Kinematic, clampLayer(layer));
+    cs.mIsSensor = sensor;
     m_body[e] = bi.CreateAndAddBody(cs, JPH::EActivation::Activate);
     syncExcludes(e); // apply any collision exceptions registered before this body existed
 }
@@ -193,6 +201,41 @@ entt::entity RigidScene::entityFor(JPH::BodyID id) const {
         if (b == id)
             return e;
     return entt::null;
+}
+
+void RigidScene::onSensorAdded(const JPH::Body& b1, const JPH::Body& b2) {
+    const bool s1 = b1.IsSensor(), s2 = b2.IsSensor();
+    if (s1 == s2) // neither is a sensor, or two zones overlapping: no event
+        return;
+    const JPH::BodyID id1 = b1.GetID(), id2 = b2.GetID();
+    std::lock_guard lk(m_evMu);
+    auto& sp = m_sensorPairs[pairKey(id1, id2)];
+    if (sp.count++ > 0)
+        return; // already inside (a second sub-shape pair of a compound zone touched)
+    sp.trigger = s1 ? entityFor(id1) : entityFor(id2);
+    sp.other = s1 ? entityFor(id2) : entityFor(id1);
+    if (sp.trigger != entt::null && sp.other != entt::null)
+        m_events.push_back({sp.trigger, sp.other, true});
+}
+
+void RigidScene::onSensorRemoved(const JPH::BodyID& id1, const JPH::BodyID& id2) {
+    std::lock_guard lk(m_evMu);
+    const auto it = m_sensorPairs.find(pairKey(id1, id2));
+    if (it == m_sensorPairs.end())
+        return;
+    SensorPair sp = it->second;
+    if (--sp.count > 0) { // still touching through another sub-shape pair
+        it->second = sp;
+        return;
+    }
+    m_sensorPairs.erase(it);
+    if (sp.trigger != entt::null && sp.other != entt::null)
+        m_events.push_back({sp.trigger, sp.other, false});
+}
+
+void RigidScene::takeTriggerEvents(std::vector<TriggerEvent>& out) {
+    std::lock_guard lk(m_evMu);
+    out.swap(m_events);
 }
 
 const JPH::Shape* RigidScene::shape(const entt::registry& reg, entt::entity e) {
@@ -603,7 +646,7 @@ void RigidScene::rebuildBody(entt::entity e, const entt::registry& reg, const Ri
 }
 
 void RigidScene::rebuildKinematic(entt::entity e, const entt::registry& reg, const std::vector<entt::entity>& cols,
-                                  const Transform& t, int layer) {
+                                  const Transform& t, int layer, bool sensor) {
     std::vector<entt::entity> joints;
     const auto it = m_body.find(e);
     if (it != m_body.end())
@@ -612,7 +655,7 @@ void RigidScene::rebuildKinematic(entt::entity e, const entt::registry& reg, con
         if (const auto* col = reg.try_get<Collider>(c))
             m_shape.erase(col->shape);
     removeBody(e);
-    buildKinematic(e, colliderDescs(reg, cols), t, layer);
+    buildKinematic(e, colliderDescs(reg, cols), t, layer, sensor);
     rejoinJoints(joints, reg);
 }
 
@@ -698,14 +741,21 @@ void RigidScene::project(const entt::registry& reg) {
         const bool structural = a == m_applied.end() || a->second.body.colliders != kb.colliders ||
                                 a->second.shapeHash != sh;
         if (structural) {
-            rebuildKinematic(e, reg, kb.colliders, *t, l);
+            rebuildKinematic(e, reg, kb.colliders, *t, l, kb.sensor);
             RigidBody rec;
             rec.colliders = kb.colliders;
             rec.layer = l;
             m_applied[e] = appliedFor(rec, sh, true);
-        } else if (a->second.body.layer != l) {
-            m_phys->GetBodyInterface().SetObjectLayer(m_body[e], l);
-            a->second.body.layer = l;
+            m_applied[e].sensor = kb.sensor;
+        } else {
+            if (a->second.body.layer != l) {
+                m_phys->GetBodyInterface().SetObjectLayer(m_body[e], l);
+                a->second.body.layer = l;
+            }
+            if (a->second.sensor != kb.sensor) { // cheap runtime toggle, no rebuild
+                m_phys->GetBodyInterface().SetIsSensor(m_body[e], kb.sensor);
+                a->second.sensor = kb.sensor;
+            }
         }
     }
     for (auto [e, j] : reg.view<Joint>().each()) {

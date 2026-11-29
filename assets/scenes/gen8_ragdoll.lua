@@ -1,5 +1,6 @@
 local uib = require "ui"
 local rag = require "ragdoll"
+local json = require "json"
 
 
 -- script variables, bindable via "caps.LuaScript.<var>"
@@ -13,24 +14,53 @@ local joints = {} -- base-ragdoll SixDofJoints, retuned by applyTone
 local boneEnt = {} -- base ragdoll: boneName -> RigidBody entity; handed to the rig modules for parent resolution
 local kLimits = {}
 
-local meshMaterialsCollisionShapes = {
-    "Torso",
-    "Face",
-    "Lips",
-    "Teeth",
-    "Ears",
-    "Legs",
-    "EyeSocket",
-    "Mouth",
-    "Arms",
-    "Pupils",
-    "EyeMoisture",
-    "Fingernails",
-    "Cornea",
-    "Irises",
-    "Sclera",
-    "Toenails"
-}
+-- local meshMaterialsCollisionShapes = {
+--     "Torso",
+--     "Face",
+--     "Lips",
+--     "Teeth",
+--     "Ears",
+--     "Legs",
+--     "EyeSocket",
+--     "Mouth",
+--     "Arms",
+--     "Pupils",
+--     "EyeMoisture",
+--     "Fingernails",
+--     "Cornea",
+--     "Irises",
+--     "Sclera",
+--     "Toenails"
+-- }
+
+local meshMaterialsCollisionShapes = nil
+
+
+-- Daz Genesis 8 per-bone rotation limits (degrees -> radians); missing file = joints stay fully stiff.
+-- paths: candidate file paths to try in order; tag: prefix for the warning print.
+-- returns { boneName = { x = {min,max}, y = ..., z = ... } }
+
+function loadLimits(paths, tag)
+    local RAD = math.pi / 180
+    for _, p in ipairs(paths) do
+        local f = io.open(p)
+        if f then
+            local data = json.decode(f:read("*a"))
+            f:close()
+            local out = {}
+            for name, ax in pairs(data) do
+                -- Daz is left-handed: positive angles run opposite to the scene's right-handed axes, so flip all three
+                out[name] = { x = { -ax.x[2] * RAD, -ax.x[1] * RAD },
+                              y = { -ax.y[2] * RAD, -ax.y[1] * RAD },
+                              z = { -ax.z[2] * RAD, -ax.z[1] * RAD } }
+            end
+            return out
+        end
+    end
+    print(tag .. ": bone limits file not found, joints stay fully stiff")
+    return {}
+end
+
 
 -- bones that get a rigid body with tapered-capsule collision
 local kBones = {
@@ -52,7 +82,7 @@ function _on_ready(self)
     local entity_name = scene.name(self.entity)
     scene.replace(ch, "Transform", { pos = { 0, 0, 0 } })
     -- entity-form gltf load: skinned model (the table API supports skinning too; kept on the entity path for full parity)
-    local gltfName = "hanako"
+    local gltfName = "hashimoto_demon"
     graphics.gltf(ch, "local/" .. gltfName .. ".glb")
 
     -- per-bone collision fits + joint table from the loaded skeleton (rest pose); scoped to ch so
@@ -61,7 +91,7 @@ function _on_ready(self)
     local skelEnt = scene.find_components("Skeleton", ch)[1]
     assert(skelEnt, "caps_fit: no skeleton under 'char'")
     local skel = scene.component(skelEnt, "Skeleton")
-    kLimits = rag.loadLimits({ "assets/local/genesis8_bone_limits.json", "local/genesis8_bone_limits.json" }, "caps_fit")
+    kLimits = loadLimits({ "assets/local/genesis8_bone_limits.json", "local/genesis8_bone_limits.json" }, "caps_fit")
     local kFits = rag.buildFits(skel, kBones, meshMaterialsCollisionShapes, { tag = "caps_fit", weightThreshold = kWeightThreshold,
                                                radiusScale = kRadiusScale, fitOptions = kFitOptions })
     local kJoints = rag.buildJoints(skel)
@@ -115,10 +145,17 @@ function _on_ready(self)
         
     -- rig modules: each builds its own sub-ragdoll, collision exclusions, and controls in the shared window
     scene.attach_script(scene.entity("hand_rig"), "scenes/hands",
-                        { ch = ch, prefix = gltfName .. "/", boneEnt = boneEnt, win = win, materials = meshMaterialsCollisionShapes })
+                        { ch = ch, prefix = gltfName .. "/", boneEnt = boneEnt, win = win, materials = meshMaterialsCollisionShapes, limits = kLimits })
     scene.attach_script(scene.entity("foot_rig"), "scenes/feet",
-                        { ch = ch, prefix = gltfName .. "/", boneEnt = boneEnt, win = win, materials = meshMaterialsCollisionShapes })
-    
+                        { ch = ch, prefix = gltfName .. "/", boneEnt = boneEnt, win = win, materials = meshMaterialsCollisionShapes, limits = kLimits })
+
+
+    -- pin the head
+    scene.attach_script(scene.entity("head_pin"), "scenes/pin", { pinEntity = "head" })
+    -- scene.attach_script(scene.entity("rhand_pin"), "scenes/pin", { pinEntity = "rHand" })
+    -- scene.attach_script(scene.entity("lhand_pin"), "scenes/pin", { pinEntity = "lHand" })
+    scene.attach_script(scene.entity("pelvis_pin"), "scenes/pin", { pinEntity = "pelvis" })
+
     -- the ui: one window, a text line, sliders, and the scene editor
     local tab = uib.tab(win, "scene")
     uib.text(tab, "Rig settings")

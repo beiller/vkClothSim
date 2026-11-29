@@ -1,0 +1,7 @@
+{
+    "name": "trigger check",
+    "objects": [
+        { "name": "probe", "script": "trigger_check" },
+        { "name": "zone" }
+    ]
+}

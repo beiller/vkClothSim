@@ -27,15 +27,15 @@ public:
     int activateOne(entt::entity e);
     void animateAll(float dt);
     void physicsAll(float dt);
+    // dispatch sensor enter/exit events to the trigger entities' scripts (_on_trigger_enter/exit)
+    void triggerEvents(const std::vector<TriggerEvent>& evs);
     float time() const { return m_time; }
 
     bool loadMeshStdlib(std::string& err);
     void loadTestStdlib();
-    entt::entity callMeshGen(const std::string& gen, const std::vector<std::pair<std::string, double>>& params,
-                             std::string& err);
     void buildUi(const nlohmann::json& spec);
     void callUrl(const std::string& url, entt::entity arg);
-    void destroyScript(int inst, int params, int onReady, int animate, int physics);
+    void destroyScript(int inst, int params, int onReady, int animate, int physics, int triggerEnter, int triggerExit);
     int includeModule(const std::string& relPath, std::string& err);
     static bool varStr(const entt::registry& reg, const std::string& url, std::string& out, std::string& err);
     void setVarStr(const entt::registry& reg, const std::string& url, const std::string& val, std::string& err);
@@ -49,6 +49,7 @@ public:
 private:
     bool callOnReady(int fnRef, int instRef);
     bool callHook(int fnRef, int instRef, float dt);
+    bool callTrigger(int fnRef, int instRef, entt::entity other);
     void stepHook(float dt, int LuaScript::* hook);
     void syncVars(entt::registry& reg, bool pushToLua);
     void onScriptDestroy(entt::registry& reg, entt::entity e);
@@ -60,7 +61,6 @@ private:
     std::vector<int> m_errored;
     std::map<std::string, int> m_modules;
     int m_globalsRef = -1;
-    int m_geomModule = -1;
     float m_time = 0.0f;
 };
 
