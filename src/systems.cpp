@@ -3,6 +3,7 @@
 #include "anim.hpp"
 #include "assets.hpp"
 #include "ecs_ops.hpp"
+#include "ui.hpp"
 #include "url.hpp"
 #include "vk/vkapp.hpp"
 #include <algorithm>
@@ -172,7 +173,9 @@ void stepMouse(Engine& w) {
     auto& reg = w.reg;
     double cx, cy;
     glfwGetCursorPos(app->glfwWindow(), &cx, &cy);
-    const bool wantCap = ImGui::GetCurrentContext() != nullptr && ImGui::GetIO().WantCaptureMouse;
+    // a widget press consumes the click: while any UI context has an active item, scene scripts see no
+    // button edges (checked across all contexts - GetCurrentContext only reflects the last-drawn canvas)
+    const bool wantCap = uiMouseItemActive();
     const int btns[4] = {GLFW_MOUSE_BUTTON_LEFT, GLFW_MOUSE_BUTTON_RIGHT, GLFW_MOUSE_BUTTON_MIDDLE,
                          GLFW_MOUSE_BUTTON_4};
     reg.view<MouseInput>().each([&](auto, MouseInput& mi) {

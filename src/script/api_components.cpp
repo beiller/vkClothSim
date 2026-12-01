@@ -859,6 +859,17 @@ static int lKeyDown(lua_State* L) {
     return 1;
 }
 
+static bool s_mouseGrabbed = false; // a scene script is dragging a body with the mouse (camera.lua skips orbit while true)
+
+/// input.mouse_grabbed([b]) -> bool | get/set whether a scene script is actively grabbing a body with the mouse.
+/// camera.lua stops LMB orbiting while this is true, so a grab-drag doesn't spin the view.
+static int lMouseGrabbed(lua_State* L) {
+    if (lua_gettop(L) >= 1)
+        s_mouseGrabbed = lua_toboolean(L, 1);
+    lua_pushboolean(L, s_mouseGrabbed);
+    return 1;
+}
+
 /// scene.get_script(target: string|entity) -> table|nil | the instance table of the script attached to the named entity
 /// (or the given entity) - the same table its hooks receive as self, so per-instance fields are readable and writable and
 /// module functions act as methods (`other:fn()`). nil when no ready script is attached. Don't hold it across destroys or
@@ -994,4 +1005,5 @@ void luaRegisterComponents(lua_State* L, SceneScript* host) {
 
 void luaRegisterInputTable(lua_State* L, SceneScript* host) {
     reg(L, host, "key_down", lKeyDown);
+    reg(L, host, "mouse_grabbed", lMouseGrabbed);
 }

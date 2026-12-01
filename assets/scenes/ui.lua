@@ -3,7 +3,7 @@
 -- a UIWidget marker + Parent + one widget component (+ Bind for bound values).
 
 local M_PER_PX = 0.0022   -- uniform m/px, preserves aspect
-local WIN_FLAGS = 294     -- ImGui NoSavedSettings | NoMove | NoCollapse | NoResize
+local WIN_FLAGS = 294     -- ImGui NoSavedSettings | NoMove | NoCollapse | NoResize (scrollbars stay enabled)
 
 -- a UI canvas window: canvas (GPU texture + quad + collider) plus the window that fills it;
 -- pos is the canvas world position — required, there is no default placement
@@ -26,14 +26,18 @@ function make_window(title, w, h, pos)
     scene.replace(canvas, "MaterialRef", { material = matEnt })
     -- UI windows live on layer 2: only the UI pointer raycasts that layer
     scene.replace(canvas, "KinematicBody", { colliders = { col }, layer = 2 })
-    local win = scene.entity()
+    -- named so its own fields are bindable (the selection tab lists the selected window's fields); %d because
+    -- C-pushed numbers are floats ("4.0" in a string)
+    local win = scene.entity(string.format("win_%d", ui.seq()))
     scene.emplace(win, "UIWindow", { title = title, canvas = canvas, w = w, h = h, flags = WIN_FLAGS, order = ui.seq() })
     return win
 end
 
--- one widget entity: UIWidget marker + Parent + the component with its fields (+ Bind when bound)
+-- one widget entity: UIWidget marker + Parent + the component with its fields (+ Bind when bound).
+-- Named "w<seq>" so name-based bind URLs can target it (the selection tab's editable child listing);
+-- %d because C-pushed numbers are floats ("4.0" in a string)
 local function widget(parent, comp, fields, bind)
-    local e = scene.entity()
+    local e = scene.entity(string.format("w%d", ui.seq()))
     scene.replace(e, "Parent", { e = parent })
     scene.emplace(e, "UIWidget", { order = ui.seq() })
     scene.emplace(e, comp, fields)
@@ -50,6 +54,14 @@ end
 
 function text(parent, label)
     return widget(parent, "UIText", { label = label })
+end
+
+function section(parent, label)
+    return widget(parent, "UISection", { label = label, collapsible = false })
+end
+
+function button(parent, label, action)
+    return widget(parent, "UIButton", { label = label, target_url = action })
 end
 
 -- "name.Component.field" (names may contain dots: the last two segments are Component.field)
@@ -83,6 +95,16 @@ function bind_slider(parent, label, bind, lo, hi, fmt, change)
         fields.change_url = change
     end
     return widget(parent, "UISliderF", fields, bind)
+end
+
+-- unbound integer slider (its value lives in the widget's own field; no Bind); `change` is an optional
+-- "name.LuaScript.fn" called with the widget entity as arg 1 while the user drags it
+function slider_i(parent, label, value, lo, hi, change)
+    local fields = { label = label, value = value, lo = lo, hi = hi }
+    if change then
+        fields.change_url = change
+    end
+    return widget(parent, "UISliderI", fields)
 end
 
 local VALUE_WIDGETS = { ["slider-i"] = "UISliderI", checkbox = "UICheckbox", color = "UIColorEdit", ["drag-v3"] = "UIDragV3" }
@@ -137,25 +159,44 @@ local function fieldWidget(parent, label, kind, f, bind)
     elseif kind == "quat" then
         return nil  -- shown via its component-wise sliders (qx..qw / hx..hz)
     end
-    local e = scene.entity()
+    -- read-only text: named + labeled with the field name (bound text shows only the value; the label
+    -- is what a section header shows when this widget is listed as a child in the selection tab)
+    local e = scene.entity(string.format("w%d", ui.seq()))
     scene.replace(e, "Parent", { e = parent })
     scene.emplace(e, "UIWidget", { order = ui.seq() })
-    scene.emplace(e, "UIText", {})
+    scene.emplace(e, "UIText", { label = label })
     scene.emplace(e, "Bind", { url = bind, dir = 1 })
     return e
 end
 
--- the scene editor: one UISection per named entity, one widget per reflected field, each bound to
--- "name.Component.field" (read-write for value widgets, read-only text for refs/strings/arrays)
+-- one entity's fields grouped by component: a UISection (plain text heading, always open) per
+-- component (heading = the component name), plain field-name labels; each widget bound to
+-- "name.Component.field" (read-write for value widgets, read-only text for refs/strings/arrays).
+-- Returns the created widget entities.
+function entity_editor(parent, ent)
+    local out = {}
+    for _, comp in ipairs(scene.components(ent)) do
+        local sec = widget(parent, "UISection", { label = comp, collapsible = false })
+        out[#out + 1] = sec
+        for _, f in ipairs(scene.fields(comp)) do
+            local w = fieldWidget(sec, f.name, f.kind, f, scene.name(ent) .. "." .. comp .. "." .. f.name)
+            if w then
+                out[#out + 1] = w
+            end
+        end
+    end
+    return out
+end
+
+-- the scene editor: one UISection per named entity, its fields grouped by component. Widget entities
+-- (named "w<seq>") are skipped here - they belong to a window's tree, listed in the selection tab.
 function editor(tab)
     for _, ent in ipairs(scene.named()) do
-        local comps = scene.components(ent.entity)
-        if #comps > 0 then
-            local sec = widget(tab, "UISection", { label = ent.name, collapsible = true })
-            for _, comp in ipairs(comps) do
-                for _, f in ipairs(scene.fields(comp)) do
-                    fieldWidget(sec, (#comps > 1) and (comp .. "." .. f.name) or f.name, f.kind, f, ent.name .. "." .. comp .. "." .. f.name)
-                end
+        if not scene.has(ent.entity, "UIWidget") then
+            local comps = scene.components(ent.entity)
+            if #comps > 0 then
+                local sec = widget(tab, "UISection", { label = ent.name, collapsible = true })
+                entity_editor(sec, ent.entity)
             end
         end
     end

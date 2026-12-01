@@ -4,7 +4,10 @@
 #include "physics/mesh_decomp.hpp"
 #include "script/lua_util.hpp"
 #include "script/scene_script.hpp"
+#include "systems.hpp"
 #include "url.hpp"
+#include "vk/vkapp.hpp"
+#include <GLFW/glfw3.h>
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -415,6 +418,24 @@ int lSoftUpdatePins(lua_State* L) {
 /// (default: all layers, including kLayerOff = 7).
 ///     local h = physics.raycast({0, 5, 0}, {0, -1, 0}, 10)
 ///     if h then print("floor at", h.pos[2]) end
+int pushHit(lua_State* L, Engine& w, const RayHit& hit, const V3& origin) {
+    if (!hit.hit) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const entt::entity bodyEnt = w.physics.entityFor(hit.body);
+    LuaTable t(L);
+    t.setBool("hit", true);
+    luaPushV3(L, hit.pos);
+    lua_setfield(L, t.idx, "pos");
+    t.setNum("dist", glm::length(hit.pos - origin));
+    if (bodyEnt != entt::null) {
+        luaPushEnt(L, bodyEnt);
+        lua_setfield(L, t.idx, "entity");
+    }
+    return 1;
+}
+
 int lRaycast(lua_State* L) {
     Engine& w = SceneScript::sSelf(L)->w();
     const V3 origin = luaReadV3(L, 1);
@@ -435,20 +456,88 @@ int lRaycast(lua_State* L) {
     if (lua_isnumber(L, 5))
         layer = (int)luaL_checkinteger(L, 5);
     const RayHit hit = w.physics.raycast(origin, dir, maxDist, excludes, layer);
-    if (!hit.hit) {
+    return pushHit(L, w, hit, origin);
+}
+
+/// physics.raycast_screen(mx: number, my: number, maxDist: number, excludes?: table, cam?: entity, layer?: int) ->
+/// table|nil | raycast from the camera through a window cursor position (same coordinates as MouseInput.x/y). `cam`
+/// defaults to the active camera; `layer` restricts the cast to bodies on that collision layer (default: all layers).
+/// Returns the same hit table as physics.raycast; nil without a window/camera or on no hit.
+int lRaycastScreen(lua_State* L) {
+    Engine& w = SceneScript::sSelf(L)->w();
+    if (!w.app || !w.hasWindow) {
         lua_pushnil(L);
         return 1;
     }
-    const entt::entity bodyEnt = w.physics.entityFor(hit.body);
-    LuaTable t(L);
-    t.setBool("hit", true);
-    luaPushV3(L, hit.pos);
-    lua_setfield(L, t.idx, "pos");
-    t.setNum("dist", glm::length(hit.pos - origin));
-    if (bodyEnt != entt::null) {
-        luaPushEnt(L, bodyEnt);
-        lua_setfield(L, t.idx, "entity");
+    const float mx = (float)luaL_checknumber(L, 1);
+    const float my = (float)luaL_checknumber(L, 2);
+    const auto maxDist = (float)luaL_checknumber(L, 3);
+    std::vector<entt::entity> excludes;
+    if (lua_istable(L, 4))
+        for (int i = 1;; ++i) {
+            lua_geti(L, 4, i);
+            if (lua_isnoneornil(L, -1)) {
+                lua_pop(L, 1);
+                break;
+            }
+            excludes.push_back(luaReadEnt(L, -1));
+            lua_pop(L, 1);
+        }
+    const entt::entity cam = lua_isnoneornil(L, 5) ? findActiveCamera(w.reg) : luaReadEnt(L, 5);
+    if (cam == entt::null) {
+        lua_pushnil(L);
+        return 1;
     }
+    int ww = 0, wh = 0;
+    glfwGetWindowSize(w.app->glfwWindow(), &ww, &wh);
+    const auto ext = w.app->extent();
+    // The cursor is in window (logical) coordinates while extent() is the framebuffer (physical pixels): on Retina
+    // they differ by the content scale. Normalize against the window size instead - same aspect as the framebuffer,
+    // same coordinate space as the cursor.
+    const float x = 2.0f * mx / std::max(ww, 1) - 1.0f;
+    const float y = 1.0f - 2.0f * my / std::max(wh, 1);
+    const CameraView cv = cameraView(w.reg, cam, (float)ext.width / (float)std::max((int)ext.height, 1));
+    const V3 cd = {(x * 0.5f + 0.5f) * (cv.tanR - cv.tanL) + cv.tanL,
+                   (y * 0.5f + 0.5f) * (cv.tanU - cv.tanD) + cv.tanD, -1.0f};
+    const Mat4 c2w = glm::transpose(cv.view);
+    const V3 d = glm::normalize(c2w[0] * cd.x + c2w[1] * cd.y + c2w[2] * cd.z);
+    int layer = -1;
+    if (lua_isnumber(L, 6))
+        layer = (int)luaL_checkinteger(L, 6);
+    const RayHit hit = w.physics.raycast(cv.pos, d, maxDist, excludes, layer);
+    return pushHit(L, w, hit, cv.pos);
+}
+
+/// physics.screen_ray(mx, my, cam?) -> {origin, dir}|nil | the world-space ray through cursor pixel (mx,my) from the
+/// camera (the active one when omitted). No cast is performed - use raycast_screen for that.
+static int lScreenRay(lua_State* L) {
+    Engine& w = SceneScript::sSelf(L)->w();
+    if (!w.app || !w.hasWindow) {
+        lua_pushnil(L);
+        return 1;
+    }
+    const float mx = (float)luaL_checknumber(L, 1);
+    const float my = (float)luaL_checknumber(L, 2);
+    const entt::entity cam = lua_isnoneornil(L, 3) ? findActiveCamera(w.reg) : luaReadEnt(L, 3);
+    if (cam == entt::null) {
+        lua_pushnil(L);
+        return 1;
+    }
+    int ww = 0, wh = 0;
+    glfwGetWindowSize(w.app->glfwWindow(), &ww, &wh);
+    const auto ext = w.app->extent();
+    const float x = 2.0f * mx / std::max(ww, 1) - 1.0f;
+    const float y = 1.0f - 2.0f * my / std::max(wh, 1);
+    const CameraView cv = cameraView(w.reg, cam, (float)ext.width / (float)std::max((int)ext.height, 1));
+    const V3 cd = {(x * 0.5f + 0.5f) * (cv.tanR - cv.tanL) + cv.tanL,
+                   (y * 0.5f + 0.5f) * (cv.tanU - cv.tanD) + cv.tanD, -1.0f};
+    const Mat4 c2w = glm::transpose(cv.view);
+    const V3 d = glm::normalize(c2w[0] * cd.x + c2w[1] * cd.y + c2w[2] * cd.z);
+    LuaTable t(L);
+    luaPushV3(L, cv.pos);
+    lua_setfield(L, t.idx, "origin");
+    luaPushV3(L, d);
+    lua_setfield(L, t.idx, "dir");
     return 1;
 }
 
@@ -712,6 +801,8 @@ void luaRegisterSoftTable(lua_State* L, SceneScript* host) {
 
 void luaRegisterPhysicsTable(lua_State* L, SceneScript* host) {
     reg(L, host, "raycast", lRaycast);
+    reg(L, host, "raycast_screen", lRaycastScreen);
+    reg(L, host, "screen_ray", lScreenRay);
     reg(L, host, "convex_decompose", lConvexDecompose);
     reg(L, host, "collision_exception", lCollisionException);
 }

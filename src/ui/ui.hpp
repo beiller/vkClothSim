@@ -21,6 +21,10 @@ void uiShutdown();
 void uiSetButtonHook(std::function<void(const std::string&, entt::entity)> fn);
 void uiSetChangeHook(std::function<void(const std::string&, entt::entity)> fn);
 
+// true while any UI context has an active item this frame (a widget is being pressed/dragged); stepMouse
+// uses it to freeze MouseInput so scene scripts don't see clicks that were meant for a widget
+bool uiMouseItemActive();
+
 struct UiFeed {
     entt::entity canvas = entt::null;
     ImVec2 pos{-1.0f, -1.0f};

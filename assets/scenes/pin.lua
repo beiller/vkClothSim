@@ -30,7 +30,10 @@ end
 function _on_ready(self)
     local p = self.params
     local pinEntity = p.pinEntity
-    local bodyTransform = scene.world_pose(p.pinEntity)
+    if type(pinEntity) == "string" then -- accept an entity too (unnamed bodies can't be looked up by name)
+        pinEntity = scene.get_entity(pinEntity)
+    end
+    local bodyTransform = scene.world_pose(pinEntity)
 
     pin = self.entity
     scene.replace(pin, "Transform", { pos = bodyTransform.pos, quat = bodyTransform.quat })
@@ -42,6 +45,6 @@ function _on_ready(self)
     local gCol = scene.entity()
     scene.replace(gCol, "Collider", { shape = gShape })
     scene.replace(pin, "KinematicBody", { colliders = { gCol }, layer = 2 })
-    makeJoint(pin, scene.get_entity(p.pinEntity), p.freq or 25.0)
+    makeJoint(pin, pinEntity, p.freq or 25.0)
 
 end

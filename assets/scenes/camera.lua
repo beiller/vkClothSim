@@ -39,7 +39,7 @@ function _physics(self, dt)
     if mouseH then
         local mx = scene.get(mouseH, "MouseInput.x")
         local my = scene.get(mouseH, "MouseInput.y")
-        if scene.get(mouseH, "MouseInput.button_0") > 0.5 then
+        if scene.get(mouseH, "MouseInput.button_0") > 0.5 and not input.mouse_grabbed() then
             local dqy = math.qaxis({0, 1, 0}, -(mx - prevMX) * kSens)
             local dqx = math.qaxis({1, 0, 0}, -(my - prevMY) * kSens)
             q = math.qmul(dqy, math.qmul(q, dqx))

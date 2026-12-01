@@ -82,7 +82,7 @@ function _on_ready(self)
     local entity_name = scene.name(self.entity)
     scene.replace(ch, "Transform", { pos = { 0, 0, 0 } })
     -- entity-form gltf load: skinned model (the table API supports skinning too; kept on the entity path for full parity)
-    local gltfName = "hashimoto_demon"
+    local gltfName = "hashimoto_regular"
     graphics.gltf(ch, "local/" .. gltfName .. ".glb")
 
     -- per-bone collision fits + joint table from the loaded skeleton (rest pose); scoped to ch so
@@ -119,7 +119,7 @@ function _on_ready(self)
         end
     end
 
-    local win = uib.make_window("ragdoll demo", 320, 200, { -1, 1.5, -1 })
+    local win = uib.make_window("ragdoll demo", 480, 400, { -1, 1.5, -1 })
 
     joints["pelvis"] = rag.makeWeld(boneEnt["pelvis"], boneEnt["abdomenLower"], jointBy["hip"], kLimits["pelvis"], tone)
 

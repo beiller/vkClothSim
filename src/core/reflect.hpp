@@ -532,9 +532,9 @@ static const FieldDesc kUIWindow[] = {
     /// the UICanvas entity this window is drawn on
     {"canvas", OFF(UIWindow, canvas), FieldKind::Ref},
     /// window width in pixels (the canvas Transform places it)
-    {"w", OFF(UIWindow, size), FieldKind::SliderF},
+    {"w", OFF(UIWindow, size), FieldKind::SliderF, 1.0f, 2000.0f},
     /// window height in pixels
-    {"h", OFF(UIWindow, size) + 4, FieldKind::SliderF},
+    {"h", OFF(UIWindow, size) + 4, FieldKind::SliderF, 1.0f, 2000.0f},
     /// ImGui window flags (e.g. 294 = no move/collapse/resize/settings)
     {"flags", OFF(UIWindow, flags), FieldKind::SliderI, 0.0f, 1000000.0f},
     /// layout order among windows on the same canvas
@@ -562,11 +562,11 @@ static const FieldDesc kUISliderF[] = {
     /// slider label
     {"label", OFF(UISliderF, label), FieldKind::Str},
     /// current value (bound live via Bind when present)
-    {"value", OFF(UISliderF, value), FieldKind::SliderF},
+    {"value", OFF(UISliderF, value), FieldKind::SliderF, -1000.0f, 1000.0f},
     /// minimum
-    {"lo", OFF(UISliderF, lo), FieldKind::SliderF},
+    {"lo", OFF(UISliderF, lo), FieldKind::SliderF, -1000.0f, 1000.0f},
     /// maximum
-    {"hi", OFF(UISliderF, hi), FieldKind::SliderF},
+    {"hi", OFF(UISliderF, hi), FieldKind::SliderF, -1000.0f, 1000.0f},
     /// printf format for the readout (e.g. "%.2f")
     {"fmt", OFF(UISliderF, fmt), FieldKind::Str},
     /// "name.LuaScript.fn" called while the user drags (this entity as arg 1)
@@ -577,11 +577,11 @@ static const FieldDesc kUISliderI[] = {
     /// slider label
     {"label", OFF(UISliderI, label), FieldKind::Str},
     /// current value (bound live via Bind when present)
-    {"value", OFF(UISliderI, value), FieldKind::SliderI},
+    {"value", OFF(UISliderI, value), FieldKind::SliderI, -1000.0f, 1000.0f},
     /// minimum
-    {"lo", OFF(UISliderI, lo), FieldKind::SliderI},
+    {"lo", OFF(UISliderI, lo), FieldKind::SliderI, -1000.0f, 1000.0f},
     /// maximum
-    {"hi", OFF(UISliderI, hi), FieldKind::SliderI},
+    {"hi", OFF(UISliderI, hi), FieldKind::SliderI, -1000.0f, 1000.0f},
     /// "name.LuaScript.fn" called while the user drags (this entity as arg 1)
     {"change_url", OFF(UISliderI, change_url), FieldKind::Str},
 };
@@ -741,6 +741,33 @@ inline std::vector<std::pair<const TypeDesc*, std::function<const void*()>>> ent
         add("AnimationClip", liveRef<AnimationClip>(reg, e));
     if (reg.try_get<AnimationPlayer>(e))
         add("AnimationPlayer", liveRef<AnimationPlayer>(reg, e));
+    // UI components: reflected so the selection tab can list a window's widget tree as editable fields
+    if (reg.try_get<UIWidget>(e))
+        add("UIWidget", liveRef<UIWidget>(reg, e));
+    if (reg.try_get<UIButton>(e))
+        add("UIButton", liveRef<UIButton>(reg, e));
+    if (reg.try_get<UICanvas>(e))
+        add("UICanvas", liveRef<UICanvas>(reg, e));
+    if (reg.try_get<GPUTexture>(e))
+        add("GPUTexture", liveRef<GPUTexture>(reg, e));
+    if (reg.try_get<UIWindow>(e))
+        add("UIWindow", liveRef<UIWindow>(reg, e));
+    if (reg.try_get<UITab>(e))
+        add("UITab", liveRef<UITab>(reg, e));
+    if (reg.try_get<UIText>(e))
+        add("UIText", liveRef<UIText>(reg, e));
+    if (reg.try_get<UISection>(e))
+        add("UISection", liveRef<UISection>(reg, e));
+    if (reg.try_get<UISliderF>(e))
+        add("UISliderF", liveRef<UISliderF>(reg, e));
+    if (reg.try_get<UISliderI>(e))
+        add("UISliderI", liveRef<UISliderI>(reg, e));
+    if (reg.try_get<UICheckbox>(e))
+        add("UICheckbox", liveRef<UICheckbox>(reg, e));
+    if (reg.try_get<UIColorEdit>(e))
+        add("UIColorEdit", liveRef<UIColorEdit>(reg, e));
+    if (reg.try_get<UIDragV3>(e))
+        add("UIDragV3", liveRef<UIDragV3>(reg, e));
     return out;
 }
 } // namespace refl

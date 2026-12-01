@@ -208,9 +208,10 @@ add_library(3dsim_script STATIC
     src/script/api_engine.cpp)
 target_compile_features(3dsim_script PRIVATE cxx_std_23)
 target_include_directories(3dsim_script PRIVATE ${CMAKE_SOURCE_DIR}/src/vk ${CMAKE_SOURCE_DIR}/src/ui)
-# Vulkan::Vulkan is linked directly (not via 3dsim_graphics, which keeps it PRIVATE): the script
-# APIs include app/engine.hpp -> vk/graphics_server.hpp -> <vulkan/vulkan.h>.
-target_link_libraries(3dsim_script PUBLIC 3dsim_core 3dsim_io 3dsim_solvers 3dsim_graphics 3dsim_ui 3dsim_physics PRIVATE Jolt::Jolt Vulkan::Vulkan lua54)
+# Vulkan::Vulkan and glfw are linked directly (not via 3dsim_graphics, which keeps them PRIVATE): the
+# script APIs include app/engine.hpp -> vk/graphics_server.hpp -> <vulkan/vulkan.h>, and
+# raycast_screen needs vk/vkapp.hpp -> GLFW/glfw3.h.
+target_link_libraries(3dsim_script PUBLIC 3dsim_core 3dsim_io 3dsim_solvers 3dsim_graphics 3dsim_ui 3dsim_physics PRIVATE Jolt::Jolt Vulkan::Vulkan glfw lua54)
 
 # the app: glue (main loop, systems, scene loading) + all subsystems
 add_executable(vksim

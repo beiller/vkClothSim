@@ -21,6 +21,7 @@ std::unordered_map<entt::entity, UiCtx> g_ctxs;
 std::function<void(const std::string&, entt::entity)> g_buttonHook;
 std::function<void(const std::string&, entt::entity)> g_changeHook;
 bool g_demoOpen = false;
+bool g_uiItemActive = false; // any context with an active item this frame (set in uiFrame)
 
 void fireChange(const std::string& url, bool changed, entt::entity e) {
     if (changed && !url.empty() && g_changeHook)
@@ -120,6 +121,10 @@ void uiSetChangeHook(std::function<void(const std::string&, entt::entity)> fn) {
     g_changeHook = std::move(fn);
 }
 
+bool uiMouseItemActive() {
+    return g_uiItemActive;
+}
+
 void uiInit(const UiHandles& h) {
     g_h = h;
 }
@@ -168,6 +173,7 @@ void uiEnsureContext(const entt::registry& reg, entt::entity canvas, VkRenderPas
 }
 
 void uiFrame(entt::registry& reg, const std::vector<UiFeed>& feeds) {
+    g_uiItemActive = false;
     std::unordered_map<entt::entity, std::vector<entt::entity>> kids;
     for (auto [c, wg, p] : reg.view<UIWidget, Parent>().each()) {
         (void)wg;
@@ -242,7 +248,9 @@ void uiFrame(entt::registry& reg, const std::vector<UiFeed>& feeds) {
             } else if (auto* b = reg.try_get<UIButton>(e)) {
                 if (ImGui::Button(b->label.c_str()) && g_buttonHook)
                     g_buttonHook(b->target_url, e);
-                reg.get<UIButton>(e).pressed = ImGui::IsItemActive();
+                // the hook may have destroyed this widget (e.g. a tab rebuild): re-fetch before writing back
+                if (auto* b2 = reg.try_get<UIButton>(e))
+                    b2->pressed = ImGui::IsItemActive();
             } else if (auto* sec = reg.try_get<UISection>(e)) {
                 if (sec->collapsible) {
                     if (ImGui::CollapsingHeader(sec->label.c_str()))
@@ -302,6 +310,8 @@ void uiFrame(entt::registry& reg, const std::vector<UiFeed>& feeds) {
         if (f.demo)
             ImGui::ShowDemoWindow(&g_demoOpen);
         ImGui::Render();
+        // per-context: is a widget being pressed/dragged in this canvas right now?
+        g_uiItemActive |= ImGui::IsAnyItemActive();
     }
 }
 

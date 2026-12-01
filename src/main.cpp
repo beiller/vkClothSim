@@ -288,10 +288,6 @@ int main(int argc, char** argv) {
                 loadScene(engine, kMenuPath);
         }
         const auto tPoll = std::chrono::steady_clock::now();
-        if (engine.hasWindow) {
-            stepMouse(engine);
-            stepKeyboard(engine);
-        }
         engine.script.activateScripts();
         engine.script.animateAll(frameDt); // render rate (per frame), as before
         if (engine.xr) {
@@ -418,6 +414,12 @@ int main(int argc, char** argv) {
             uiFrame(engine.reg, feeds);
         }
         stepBinds(engine.reg);
+        if (engine.hasWindow) {
+            // after uiFrame: this frame's widget presses are already reflected in uiMouseItemActive, so a
+            // click on a slider/checkbox/tab is frozen out of MouseInput before any script sees it
+            stepMouse(engine);
+            stepKeyboard(engine);
+        }
 
         uiAccum += msBetween(tSim, std::chrono::steady_clock::now());
         const auto tAcq = std::chrono::steady_clock::now();
