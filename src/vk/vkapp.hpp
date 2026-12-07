@@ -30,6 +30,7 @@ public:
     VkRenderPass sceneNoClearRenderPass() const { return m_rpSceneNoClear; }
     VkFramebuffer frameBuffer(uint32_t i) const { return m_fbs[i]; }
     VkImageView view(uint32_t i) const { return m_views[i]; }
+    VkImage image(uint32_t i) const { return m_images[i]; }
     VkFramebuffer sceneFramebuffer() const { return m_sceneFb; }
     VkFramebuffer sceneNoClearFramebuffer() const { return m_sceneFbNoClear; }
     VkImageView depthView() const { return m_depthView; }

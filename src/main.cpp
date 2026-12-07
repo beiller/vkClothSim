@@ -77,6 +77,8 @@ int main(int argc, char** argv) {
     }
     bool wantNoVr = false, noGraphics = false, headless = false, noInterp = false, syncSubmit = false;
     int maxFrames = -1;
+    int shotFrame = -1;
+    std::string shotPath;
     int physHz = kPhysHzDefault;
     bool cliPhysHz = false;
     std::string scenePath;
@@ -90,6 +92,12 @@ int main(int argc, char** argv) {
             headless = true;
         else if (std::strcmp(argv[i], "--frames") == 0)
             maxFrames = std::atoi(argv[++i]);
+        else if (std::strcmp(argv[i], "--shot") == 0) {
+            shotFrame = std::atoi(argv[++i]);
+            // path must directly follow N: never swallow a following flag token
+            if (argv[i + 1] && argv[i + 1][0] != '-')
+                shotPath = argv[++i];
+        }
         else if (std::strcmp(argv[i], "--phys-hz") == 0) {
             physHz = std::atoi(argv[++i]);
             cliPhysHz = true;
@@ -116,6 +124,10 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "3dsim: --no-graphics and --headless conflict\n");
         return 1;
     }
+    if (shotFrame > 0 && shotPath.empty()) {
+        std::fprintf(stderr, "3dsim: --shot N needs a path argument right after N\n");
+        return 1;
+    }
     if (!noGraphics && (headless ? !app.initHeadless() : !app.initInstance(winW, winH, "3dsim")))
         return 1;
 
@@ -132,6 +144,7 @@ int main(int argc, char** argv) {
         app.initDevice(engine.xr ? engine.xr->device() : app.makeDevice());
     app.setAsync(!syncSubmit); // async pipeline by default; --sync restores the legacy blocking submit
     initEngine(engine);
+    engine.graphics.setShot(shotFrame, shotPath);
     engine.physics.setPhysicsHook([&engine](float sdt) { engine.script.physicsAll(sdt); });
     engine.physics.setTriggerHook([&engine](const std::vector<TriggerEvent>& evs) { engine.script.triggerEvents(evs); });
     if (engine.xr) {

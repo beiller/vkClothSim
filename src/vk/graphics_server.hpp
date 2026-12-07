@@ -70,6 +70,7 @@ public:
 
     Renderer::ProfMs& prof() { return m_renderer.prof; }
     bool& profOn() { return m_renderer.profOn; }
+    void setShot(int frame, const std::string& path) { m_renderer.setShot(frame, path); }
     SimProfMs simProf;
 
     void flushFrees();

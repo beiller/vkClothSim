@@ -66,7 +66,7 @@ cmake -S . -B build -Wno-dev
 cmake --build build -j
 ./build/vksim --no-vr          # plain window (else OpenXR auto-detects)
 ./build/vksim --scene file.json
-DRI_PRIME=1 ./build/vksim      # force AMD iGPU (RADV) instead of the 4090
+DRI_PRIME=1 ./build/vksim      # integrated iGPU (RADV RAPHAEL_MENDOCINO, Ryzen APU) instead of the 4090; --shot readback works on both
 ./tests/run_tests.sh           # full suite: build + C++ unit binaries + headless scene tests (tex_check needs a display)
 ```
 
@@ -100,17 +100,12 @@ The generator lists hooks from the `grab("_name", ...)` call sites (machine trut
 
 ## Screenshot
 
-Needs `import`/ImageMagick + `xprop`; the window title is always `3dsim`.
-`pkill` kills ALL vksim instances — never run this while the user has a live VR session.
+`--shot N PATH` writes a PNG of the tonemapped frame after frame N — in-engine swapchain readback
+(PNG via stb_image_write), no X11 tools or `pkill` needed. Pair with `--frames` for a
+self-terminating run:
 
 ```sh
-setsid ./build/vksim --no-vr >/tmp/vksim.log 2>&1 < /dev/null & disown
-sleep 6
-for id in $(xprop -root _NET_CLIENT_LIST | sed 's/.*# //' | tr -d ','); do
-    n=$(xprop -id "$id" _NET_WM_NAME 2>/dev/null | sed 's/.*= //; s/"//g')
-    [ "$n" = "3dsim" ] && import -window "$id" /tmp/shot.png
-done
-pkill -x vksim
+./build/vksim --no-vr --frames 120 --shot 60 /tmp/shot.png
 ```
 
 ## Desired sim direction

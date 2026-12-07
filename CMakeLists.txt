@@ -194,7 +194,7 @@ add_library(3dsim_graphics STATIC
     src/gpu_sim/dualquat.cpp
     src/gpu_sim/skin.cpp)
 target_compile_features(3dsim_graphics PRIVATE cxx_std_23)
-target_include_directories(3dsim_graphics PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/vk ${CMAKE_SOURCE_DIR}/src/io ${CMAKE_SOURCE_DIR}/src/ui ${GEN_DIR})
+target_include_directories(3dsim_graphics PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/vk ${CMAKE_SOURCE_DIR}/src/io ${CMAKE_SOURCE_DIR}/src/ui ${CMAKE_SOURCE_DIR}/lib/glfw/deps ${GEN_DIR})
 add_dependencies(3dsim_graphics spirv_regen)
 target_link_libraries(3dsim_graphics PUBLIC 3dsim_core 3dsim_ui PRIVATE glfw Vulkan::Vulkan)
 

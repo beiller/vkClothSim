@@ -86,8 +86,15 @@ public:
     };
     ProfMs prof;
     bool profOn = false;
+    void setShot(int frame, const std::string& path) {
+        m_shotFrame = frame;
+        m_shotPath = path;
+    }
 
 private:
+    int m_shotFrame = -1;
+    uint32_t m_shotSeen = 0;
+    std::string m_shotPath;
     void releaseUi();
     void freeUiTarget(entt::entity e);
     void onUiCanvasDestroyed(entt::registry&, entt::entity e);

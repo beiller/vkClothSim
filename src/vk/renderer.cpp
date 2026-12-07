@@ -16,6 +16,9 @@
 #include <chrono>
 #include <cstring>
 
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
+
 namespace {
 
 ModelUbo packModel(const Mat4& model, const V3& baseColor, float metallic, float roughness, const V3& emissive,
@@ -1254,7 +1257,50 @@ void Renderer::draw(VkCommandBuffer cmd, VkApp& app, uint32_t fb, entt::registry
         }
     }
     vkCmdEndRenderPass(cmd);
+    // --shot N PATH: after frame N, dump the tonemapped swapchain image to PATH
+    const bool shot = m_shotFrame > 0 && ++m_shotSeen == (uint32_t)m_shotFrame;
+    VkBuffer shotBuf = VK_NULL_HANDLE;
+    VkDeviceMemory shotMem = VK_NULL_HANDLE;
+    if (shot) {
+        vkImgBarrier(cmd, app.image(fb), VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+                     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                     VK_ACCESS_TRANSFER_READ_BIT, 1, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                     VK_PIPELINE_STAGE_TRANSFER_BIT);
+        const VkExtent2D se = app.extent();
+        vkMakeBuffer(m_dev, m_pdev, shotBuf, shotMem, (VkDeviceSize)se.width * se.height * 4 + 16,
+                     VK_BUFFER_USAGE_TRANSFER_DST_BIT, nullptr);
+        VkBufferImageCopy bic{};
+        bic.bufferImageHeight = 1;
+        bic.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        bic.imageExtent = {se.width, se.height, 1};
+        vkCmdCopyImageToBuffer(cmd, app.image(fb), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, shotBuf, 1, &bic);
+        vkImgBarrier(cmd, app.image(fb), VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                     VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_READ_BIT, 0, 1,
+                     VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+    }
     app.submit(cmd);
+    if (shot) {
+        app.flushBatch(); // async: queue the copy now so drain() waits for it (no-ops in --sync mode)
+        app.drain();
+        void* p;
+        VK(vkMapMemory(m_dev, shotMem, 0, VK_WHOLE_SIZE, 0, &p));
+        const VkExtent2D se = app.extent();
+        std::vector<uint8_t> rgba((size_t)se.width * se.height * 4);
+        const uint32_t* px = (const uint32_t*)p;
+        const bool fmt10 = app.swapchainFormat() == VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+        for (size_t i = 0; i < rgba.size() / 4; ++i) {
+            const uint32_t w = px[i];
+            rgba[i * 4 + 0] = fmt10 ? (uint8_t)((w & 0x3FF) >> 2) : (uint8_t)((w >> 16) & 0xFF);
+            rgba[i * 4 + 1] = fmt10 ? (uint8_t)(((w >> 10) & 0x3FF) >> 2) : (uint8_t)((w >> 8) & 0xFF);
+            rgba[i * 4 + 2] = fmt10 ? (uint8_t)(((w >> 20) & 0x3FF) >> 2) : (uint8_t)(w & 0xFF);
+            rgba[i * 4 + 3] = 0xFF;
+        }
+        vkUnmapMemory(m_dev, shotMem);
+        if (stbi_write_png(m_shotPath.c_str(), (int)se.width, (int)se.height, 4, rgba.data(), (int)se.width * 4))
+            std::fprintf(stderr, "DBG SHOT: wrote %s (%ux%u)\n", m_shotPath.c_str(), se.width, se.height);
+        vkDestroyBuffer(m_dev, shotBuf, nullptr);
+        vkFreeMemory(m_dev, shotMem, nullptr);
+    }
     if (dbgHdr) {
         void* p;
         VK(vkMapMemory(m_dev, m_dbgMem, 0, m_dbgSize, 0, &p));
