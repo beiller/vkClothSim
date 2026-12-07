@@ -157,6 +157,8 @@ function _on_ready(self)
                         { ch = ch, prefix = gltfName .. "/", boneEnt = boneEnt, win = win, materials = meshMaterialsCollisionShapes, limits = kLimits })
     scene.attach_script(scene.entity("foot_rig"), "scenes/feet",
                         { ch = ch, prefix = gltfName .. "/", boneEnt = boneEnt, win = win, materials = meshMaterialsCollisionShapes, limits = kLimits })
+    scene.attach_script(scene.entity("face_rig"), "scenes/face",
+                        { ch = ch, prefix = gltfName .. "/", boneEnt = boneEnt, win = win, materials = meshMaterialsCollisionShapes, limits = kLimits })
 
 
     -- pin the head
