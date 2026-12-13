@@ -7,6 +7,8 @@
 #include <cstring>
 #include <imgui_impl_vulkan.h>
 #include <unordered_map>
+#include "stb_image.h"
+#include "io/assets.hpp"
 
 namespace {
 struct UiCtx {
@@ -22,6 +24,150 @@ std::function<void(const std::string&, entt::entity)> g_buttonHook;
 std::function<void(const std::string&, entt::entity)> g_changeHook;
 bool g_demoOpen = false;
 bool g_uiItemActive = false; // any context with an active item this frame (set in uiFrame)
+
+// UIButton.icon cache: asset-relative PNG -> VkImage -> ImGui texture id (0 = load failed, the button
+// falls back to label-only). Uploaded once per path through a staging buffer + one-shot command.
+struct UiIcon {
+    VkImage img = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    uint32_t w = 0, h = 0;
+    ImTextureID id = 0;
+};
+std::unordered_map<std::string, UiIcon> g_icons;
+
+ImTextureID uiLoadIcon(const std::string& path) {
+    const auto it = g_icons.find(path);
+    if (it != g_icons.end())
+        return it->second.id;
+    UiIcon ic{};
+    int w = 0, h = 0, comp = 0;
+    unsigned char* px = stbi_load((assetsRoot() + "/" + path).c_str(), &w, &h, &comp, 4);
+    if (!px) {
+        std::fprintf(stderr, "3dsim: ui icon load failed: %s\n", path.c_str());
+        g_icons[path] = ic;
+        return 0;
+    }
+    const VkDevice dev = g_h.dev;
+    const size_t bytes = (size_t)w * h * 4;
+    VkImageCreateInfo ici{};
+    ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = VK_FORMAT_R8G8B8A8_UNORM;
+    ici.extent = { (uint32_t)w, (uint32_t)h, 1 };
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    vkCreateImage(dev, &ici, nullptr, &ic.img);
+    VkMemoryRequirements mr{};
+    vkGetImageMemoryRequirements(dev, ic.img, &mr);
+    VkPhysicalDeviceMemoryProperties mp{};
+    vkGetPhysicalDeviceMemoryProperties(g_h.pdev, &mp);
+    uint32_t memType = ~0u; // device-local preferred (staged through a buffer anyway)
+    for (uint32_t i = 0; i < mp.memoryTypeCount && memType == ~0u; ++i)
+        if ((mr.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))
+            memType = i;
+    for (uint32_t i = 0; i < mp.memoryTypeCount && memType == ~0u; ++i)
+        if ((mr.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
+            memType = i;
+    VkMemoryAllocateInfo ai{};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = mr.size;
+    ai.memoryTypeIndex = memType;
+    vkAllocateMemory(dev, &ai, nullptr, &ic.mem);
+    vkBindImageMemory(dev, ic.img, ic.mem, 0);
+
+    VkBufferCreateInfo bci{};
+    bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bci.size = bytes;
+    bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+    VkBuffer staging = VK_NULL_HANDLE;
+    vkCreateBuffer(dev, &bci, nullptr, &staging);
+    VkMemoryRequirements smr{};
+    vkGetBufferMemoryRequirements(dev, staging, &smr);
+    VkMemoryAllocateInfo sai{};
+    sai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    sai.allocationSize = smr.size;
+    for (uint32_t i = 0; i < mp.memoryTypeCount; ++i)
+        if ((smr.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) {
+            sai.memoryTypeIndex = i;
+            break;
+        }
+    VkDeviceMemory smem = VK_NULL_HANDLE;
+    vkAllocateMemory(dev, &sai, nullptr, &smem);
+    vkBindBufferMemory(dev, staging, smem, 0);
+    void* mapped = nullptr;
+    vkMapMemory(dev, smem, 0, bytes, 0, &mapped);
+    std::memcpy(mapped, px, bytes);
+    vkUnmapMemory(dev, smem);
+    stbi_image_free(px);
+
+    VkCommandPoolCreateInfo cpi{};
+    cpi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    cpi.queueFamilyIndex = g_h.queueFamily;
+    VkCommandPool pool = VK_NULL_HANDLE;
+    vkCreateCommandPool(dev, &cpi, nullptr, &pool);
+    VkCommandBufferAllocateInfo capi{};
+    capi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    capi.commandPool = pool;
+    capi.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    capi.commandBufferCount = 1;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    vkAllocateCommandBuffers(dev, &capi, &cmd);
+    VkCommandBufferBeginInfo bgi{};
+    bgi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    vkBeginCommandBuffer(cmd, &bgi);
+    auto barrier = [&](VkImageLayout from, VkImageLayout to, VkAccessFlags dstAccess,
+                       VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage) {
+        VkImageMemoryBarrier b{};
+        b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        b.oldLayout = from;
+        b.newLayout = to;
+        b.srcAccessMask = 0;
+        b.dstAccessMask = dstAccess;
+        b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.image = ic.img;
+        b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &b);
+    };
+    barrier(VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    VkBufferImageCopy region{};
+    region.bufferRowLength = 0;
+    region.bufferImageHeight = 0;
+    region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    region.imageOffset = { 0, 0, 0 };
+    region.imageExtent = { (uint32_t)w, (uint32_t)h, 1 };
+    vkCmdCopyBufferToImage(cmd, staging, ic.img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+    barrier(VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+    vkEndCommandBuffer(cmd);
+    VkSubmitInfo si{};
+    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &cmd;
+    vkQueueSubmit(g_h.queue, 1, &si, VK_NULL_HANDLE);
+    vkQueueWaitIdle(g_h.queue);
+    vkDestroyCommandPool(dev, pool, nullptr); // frees cmd too
+    vkDestroyBuffer(dev, staging, nullptr);
+    vkFreeMemory(dev, smem, nullptr);
+
+    VkImageViewCreateInfo vci{};
+    vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vci.image = ic.img;
+    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vci.format = VK_FORMAT_R8G8B8A8_UNORM;
+    vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    vkCreateImageView(dev, &vci, nullptr, &ic.view);
+    ic.w = (uint32_t)w;
+    ic.h = (uint32_t)h;
+    ic.id = (ImTextureID)(uintptr_t)ImGui_ImplVulkan_AddTexture(ic.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    g_icons[path] = ic;
+    return ic.id;
+}
 
 void fireChange(const std::string& url, bool changed, entt::entity e) {
     if (changed && !url.empty() && g_changeHook)
@@ -246,7 +392,39 @@ void uiFrame(entt::registry& reg, const std::vector<UiFeed>& feeds) {
                 else
                     ImGui::TextUnformatted(t->label.c_str());
             } else if (auto* b = reg.try_get<UIButton>(e)) {
-                if (ImGui::Button(b->label.c_str()) && g_buttonHook)
+                bool clicked = false;
+                const ImTextureID icon = b->icon.empty() ? 0 : uiLoadIcon(b->icon);
+                if (icon) {
+                    // icon + label composite: transparent hit region, manual button background, then the
+                    // image and text over it (ImGui::Button cannot host an image inside its rect). The
+                    // PNG's alpha blends over the button color, so transparency just works.
+                    const UiIcon& ic = g_icons[b->icon];
+                    const ImVec2 pad = ImGui::GetStyle().FramePadding;
+                    const ImVec2 tsz = ImGui::CalcTextSize(b->label.c_str());
+                    const float ih = 24.0f;
+                    const float iw = ic.h ? (float)ic.w * (ih / (float)ic.h) : ih;
+                    const ImVec2 sz{ tsz.x + iw + 3.0f * pad.x, std::max(tsz.y, ih) + 2.0f * pad.y };
+                    ImGui::InvisibleButton(b->label.c_str(), sz);
+                    clicked = ImGui::IsItemClicked();
+                    const bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive();
+                    ImDrawList* dl = ImGui::GetWindowDrawList();
+                    const ImVec2 p0 = ImGui::GetItemRectMin(), p1 = ImGui::GetItemRectMax();
+                    dl->AddRectFilled(p0, p1,
+                                      ImGui::GetColorU32(act ? ImGuiCol_ButtonActive
+                                                             : hov ? ImGuiCol_ButtonHovered
+                                                                   : ImGuiCol_Button),
+                                      ImGui::GetStyle().FrameRounding);
+                    const float cy = (p0.y + p1.y) * 0.5f;
+                    // V-flipped uvs: stb loads top-down, Vulkan images are bottom-up
+                    dl->AddImage(icon, ImVec2{ p0.x + pad.x, cy - ih * 0.5f },
+                                 ImVec2{ p0.x + pad.x + iw, cy + ih * 0.5f }, ImVec2{ 0.0f, 1.0f },
+                                 ImVec2{ 1.0f, 0.0f });
+                    dl->AddText(ImVec2{ p0.x + 2.0f * pad.x + iw, cy - tsz.y * 0.5f },
+                                ImGui::GetColorU32(ImGuiCol_Text), b->label.c_str());
+                } else {
+                    clicked = ImGui::Button(b->label.c_str());
+                }
+                if (clicked && g_buttonHook)
                     g_buttonHook(b->target_url, e);
                 // the hook may have destroyed this widget (e.g. a tab rebuild): re-fetch before writing back
                 if (auto* b2 = reg.try_get<UIButton>(e))

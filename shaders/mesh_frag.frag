@@ -30,6 +30,7 @@ layout(binding = 11) uniform sampler2D normalTex; // tangent-space normal; (0.5,
 layout(binding = 2) uniform sampler2D sceneDepth; // scene depth copy (glass refraction)
 layout(binding = 12) uniform samplerCubeArray shadowCube;
 layout(binding = 14) uniform sampler2D emissiveTex;
+layout(binding = 16) uniform sampler2D texTransmission; // KHR transmission weight (G); white when absent
 layout(binding = 15) uniform sampler2D sceneColor; // the SSS-blurred scene (glass refraction; mips = roughness blur)
 layout(push_constant) uniform PassId { float passId; } passU; // 0 = opaque (alpha out = the ssssWeight side channel), 1 = transparent (alpha out = blend factor)
 
@@ -277,7 +278,7 @@ void main() {
     // the hit is not clearly in front of the fragment; the refraction field (0..1) scales the
     // transmission energy; an off-screen or backwards ray falls back to the environment
     vec3 trans = vec3(0.0);
-    float refAmount = modelU.refraction;
+    float refAmount = modelU.refraction * texture(texTransmission, vUv).g;
     if (refAmount > 0.0) {
         float refEnergy = refAmount;
         diffSum *= 1.0 - refEnergy;

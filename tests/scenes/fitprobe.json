@@ -1,6 +1,0 @@
-{
-    "name": "fit cloud probe",
-    "objects": [
-        { "name": "char", "script": "scenes/fitprobe" }
-    ]
-}

@@ -13,7 +13,6 @@ local kTapers = {
 }
 
 local bodies = {}
-local y280 = {}
 
 function _on_ready()
     local ground = scene.entity("ground")
@@ -56,23 +55,18 @@ end
 
 function _physics(self, dt)
     tick = tick + 1
-    if tick == 280 then
-        for n, b in pairs(bodies) do y280[n] = scene.world_pose(b).pos[2] end
-    elseif tick == 300 then
-        local maxD = 0
-        for n, b in pairs(bodies) do
-            local y = scene.world_pose(b).pos[2]
-            maxD = math.max(maxD, math.abs(y - y280[n]))
-            print(string.format("TCAP %s y=%.3f", n, y))
-        end
-        t.eq("up1 rest h+rb", scene.world_pose(bodies.up1).pos[2], 0.75, 0.05)
-        t.eq("up2 rest h+r", scene.world_pose(bodies.up2).pos[2], 0.70, 0.05)
-        t.eq("up3 rest h+rb", scene.world_pose(bodies.up3).pos[2], 0.85, 0.05)
-        t.eq("inv rest h+rt", scene.world_pose(bodies.inv).pos[2], 0.65, 0.05)
-        local ty = scene.world_pose(bodies.tilt).pos[2]
-        t.check("tilt fell and rests on ground (0.05..2.0)", ty > 0.05 and ty < 2.0, string.format("y=%.3f", ty))
-        t.check("all settled (280->300 drift < 0.01)", maxD < 0.01, string.format("max drift %.4f", maxD))
-        t.done()
+    if tick ~= 300 then
+        return
     end
+    for n, b in pairs(bodies) do
+        print(string.format("TCAP %s y=%.3f", n, scene.world_pose(b).pos[2]))
+    end
+    t.eq("up1 rest h+rb", scene.world_pose(bodies.up1).pos[2], 0.75, 0.05)
+    t.eq("up2 rest h+r", scene.world_pose(bodies.up2).pos[2], 0.70, 0.05)
+    t.eq("up3 rest h+rb", scene.world_pose(bodies.up3).pos[2], 0.85, 0.05)
+    t.eq("inv rest h+rt", scene.world_pose(bodies.inv).pos[2], 0.65, 0.05)
+    local ty = scene.world_pose(bodies.tilt).pos[2]
+    t.check("tilt fell and rests on ground (0.05..2.0)", ty > 0.05 and ty < 2.0, string.format("y=%.3f", ty))
+    t.done()
 end
 

@@ -6,8 +6,9 @@ local M_PER_PX = 0.0022   -- uniform m/px, preserves aspect
 local WIN_FLAGS = 294     -- ImGui NoSavedSettings | NoMove | NoCollapse | NoResize (scrollbars stay enabled)
 
 -- a UI canvas window: canvas (GPU texture + quad + collider) plus the window that fills it;
--- pos is the canvas world position — required, there is no default placement
-function make_window(title, w, h, pos)
+-- pos is the canvas world position — required, there is no default placement; flags overrides the
+-- default WIN_FLAGS (ImGuiWindowFlags bitmask) for per-window chrome choices
+function make_window(title, w, h, pos, flags)
     if not pos then error("make_window: pos {x,y,z} is required") end
     local ws = M_PER_PX
     local canvas = scene.entity()
@@ -22,14 +23,18 @@ function make_window(title, w, h, pos)
     scene.replace(col, "Collider", { shape = shape })
     scene.replace(canvas, "Renderable", { geom = geom, noShadow = true })
     local matEnt = scene.entity()
-    scene.replace(matEnt, "Material", { tex = canvas, alphaMode = 2 })
+    -- unlit UI: the canvas rides the emissive slot (emissive white) so it shows even in darkness; tex
+    -- stays bound because the shader takes blend alpha from alb.a, and black baseColor + metallic 1
+    -- zeroes the lit contribution (no diffuse lobe, F0 black -> no specular sheen over the panel)
+    scene.replace(matEnt, "Material", { baseColor = { 0, 0, 0 }, metallic = 1.0, tex = canvas,
+                                        texEmissive = canvas, emissive = { 1, 1, 1 }, alphaMode = 2 })
     scene.replace(canvas, "MaterialRef", { material = matEnt })
     -- UI windows live on layer 2: only the UI pointer raycasts that layer
     scene.replace(canvas, "KinematicBody", { colliders = { col }, layer = 2 })
     -- named so its own fields are bindable (the selection tab lists the selected window's fields); %d because
     -- C-pushed numbers are floats ("4.0" in a string)
     local win = scene.entity(string.format("win_%d", ui.seq()))
-    scene.emplace(win, "UIWindow", { title = title, canvas = canvas, w = w, h = h, flags = WIN_FLAGS, order = ui.seq() })
+    scene.emplace(win, "UIWindow", { title = title, canvas = canvas, w = w, h = h, flags = flags or WIN_FLAGS, order = ui.seq() })
     return win
 end
 
@@ -60,8 +65,8 @@ function section(parent, label)
     return widget(parent, "UISection", { label = label, collapsible = false })
 end
 
-function button(parent, label, action)
-    return widget(parent, "UIButton", { label = label, target_url = action })
+function button(parent, label, action, icon)
+    return widget(parent, "UIButton", { label = label, target_url = action, icon = icon })
 end
 
 -- "name.Component.field" (names may contain dots: the last two segments are Component.field)

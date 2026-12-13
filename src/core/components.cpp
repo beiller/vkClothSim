@@ -77,6 +77,7 @@ static std::span<const CompReg> comps() {
         CMP(Bind),
         CMPV(AnimationClip, animClipAfterWrite),
         CMP(AnimationPlayer),
+        CMP(Name),
         CMP(UIWidget),
         CMP(UIButton),
         CMP(UICanvas),

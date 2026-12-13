@@ -262,6 +262,7 @@ struct TriggerEvent {
 struct MouseInput {
     float x = 0.0f;
     float y = 0.0f;
+    float wheel = 0.0f; // scroll delta since last frame (positive = up), consumed per frame
     bool buttons[4] = {};
 };
 
@@ -298,6 +299,9 @@ struct AnimationClip {
     float duration = 0.0f;            // computed on write when 0: max last keyframe time
     std::vector<std::string> targets; // one full URL per track: "name.Component.field"
     std::vector<float> interps;       // per track: 0=linear 1=step 2=cubic (empty = linear)
+    std::vector<uint8_t> widths;      // per track value width in floats (3/4), written at load: keyframe
+                                      // offsets must not depend on target resolution, or one unresolved
+                                      // track drifts every track after it
     std::vector<float> trackStart;    // N+1 keyframe offsets into times
     std::vector<float> times;         // concatenated in track order, ascending per track
     std::vector<float> values;        // concatenated; segment = count * field width
@@ -330,6 +334,7 @@ struct Material {
     entt::entity texMR = entt::null;
     entt::entity texNormal = entt::null;
     entt::entity texEmissive = entt::null;
+    entt::entity texTransmission = entt::null;
     int alphaMode = 0;
     float alphaCutoff = 0.5f;
     float alpha = 1.0f;
@@ -409,6 +414,7 @@ struct Bind {
 struct UIButton {
     std::string label;
     std::string target_url;
+    std::string icon; // asset-relative PNG (transparent ok); empty = label-only button
     bool pressed = false;
 };
 

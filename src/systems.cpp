@@ -171,6 +171,15 @@ void stepMouse(Engine& w) {
     if (!app)
         return;
     auto& reg = w.reg;
+    // scroll arrives only via callback (GLFW has no poll); accumulate and consume per frame. No ImGui
+    // GLFW backend is installed here, so this callback conflicts with nothing.
+    static double s_scrollY = 0.0;
+    static bool s_scrollHooked = false;
+    if (!s_scrollHooked) {
+        glfwSetScrollCallback(app->glfwWindow(),
+                              +[](GLFWwindow*, double, double yoffset) { s_scrollY += yoffset; });
+        s_scrollHooked = true;
+    }
     double cx, cy;
     glfwGetCursorPos(app->glfwWindow(), &cx, &cy);
     // a widget press consumes the click: while any UI context has an active item, scene scripts see no
@@ -181,6 +190,8 @@ void stepMouse(Engine& w) {
     reg.view<MouseInput>().each([&](auto, MouseInput& mi) {
         mi.x = (float)cx;
         mi.y = (float)cy;
+        mi.wheel = (float)s_scrollY;
+        s_scrollY = 0.0;
         for (int i = 0; i < 4; ++i)
             mi.buttons[i] = glfwGetMouseButton(app->glfwWindow(), btns[i]) == GLFW_PRESS && !wantCap;
     });

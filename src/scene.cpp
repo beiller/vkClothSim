@@ -97,7 +97,7 @@ entt::entity buildObject(Engine& w, const json& o, const std::string& p, bool al
             fail(p, what + ": the camera object cannot have a gltf");
         const auto gpath = o["gltf"].get<std::string>();
         std::string gerr;
-        if (loadGltf(w.reg, e, gpath, gerr) == entt::null)
+        if (loadGltf(w.reg, e, gpath, "", gerr) == entt::null)
             fail(p, what + ": gltf '" + gpath + "': " + gerr);
     }
 

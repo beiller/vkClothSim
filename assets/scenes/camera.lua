@@ -2,6 +2,8 @@
 -- the scene json (self.entity is the camera) - always runs; in VR this camera is a separate view
 -- object (the headset view is the "vr cam") and simply isn't the current camera.
 
+local camZoom = require("scenes/cam_zoom")
+
 local W, A, S, D, Q, E, SHIFT = 87, 65, 83, 68, 81, 69, 340
 
 local camH, mouseH, kbH
@@ -45,6 +47,7 @@ function _physics(self, dt)
             q = math.qmul(dqy, math.qmul(q, dqx))
         end
         prevMX, prevMY = mx, my
+        camZoom.apply(camH, scene.get(mouseH, "MouseInput.wheel"))
     end
     scene.replace(camH, "Transform", { pos = pos, quat = q })
 end

@@ -1,0 +1,6 @@
+{
+    "name": "transmission check",
+    "objects": [
+        { "name": "probe", "script": "transmission_check" }
+    ]
+}

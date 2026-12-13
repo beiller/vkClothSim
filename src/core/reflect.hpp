@@ -63,8 +63,8 @@ static const FieldDesc kTransform[] = {
     /// slider alias for quat.w
     {"qw", OFF(Transform, quat) + 12, FieldKind::SliderF, -1.0f, 1.0f},
 };
-/// Material | PBR material: baseColor/emissive (vec3), metallic/roughness [0,1], up to 4 texture refs
-/// (tex/texMR/texNormal/texEmissive), alphaMode 0=opaque 1=mask 2=blend, SSS and refraction
+/// Material | PBR material: baseColor/emissive (vec3), metallic/roughness [0,1], up to 5 texture refs
+/// (tex/texMR/texNormal/texEmissive/texTransmission), alphaMode 0=opaque 1=mask 2=blend, SSS and refraction
 static const FieldDesc kMaterial[] = {
     /// albedo RGB (0..1); multiplied with tex when present
     {"baseColor", OFF(Material, baseColor), FieldKind::Color},
@@ -82,6 +82,8 @@ static const FieldDesc kMaterial[] = {
     {"texNormal", OFF(Material, texNormal), FieldKind::Ref},
     /// emissive texture (multiplied with emissive)
     {"texEmissive", OFF(Material, texEmissive), FieldKind::Ref},
+    /// transmission weight texture (G channel); multiplied with refraction per pixel
+    {"texTransmission", OFF(Material, texTransmission), FieldKind::Ref},
     /// 0 = opaque, 1 = mask (discard where alpha < alphaCutoff), 2 = blend
     {"alphaMode", OFF(Material, alphaMode), FieldKind::SliderI, 0.0f, 2.0f},
     /// discard threshold in mask mode
@@ -125,8 +127,9 @@ static const FieldDesc kCamera[] = {
 };
 /// Environment | environment lighting: intensity + environment texture ref (`tex`)
 static const FieldDesc kEnvironment[] = {
-    /// environment-light multiplier
-    {"intensity", OFF(Environment, intensity), FieldKind::SliderF, 0.0f, 10.0f},
+    /// environment-light multiplier; range kept tight (0..2) so editor drags have usable resolution
+    /// in the band scenes actually use (~0.1-1.5)
+    {"intensity", OFF(Environment, intensity), FieldKind::SliderF, 0.0f, 2.0f},
     /// HDRI texture entity for image-based lighting and reflections
     {"tex", OFF(Environment, tex), FieldKind::Ref},
 };
@@ -375,6 +378,8 @@ static const FieldDesc kMouseInput[] = {
     {"x", OFF(MouseInput, x), FieldKind::SliderF, 0.0f, 3840.0f},
     /// cursor Y in window pixels (read-only)
     {"y", OFF(MouseInput, y), FieldKind::SliderF, 0.0f, 2160.0f},
+    /// scroll delta since last frame, positive = up (read-only; zeroed each stepMouse)
+    {"wheel", OFF(MouseInput, wheel), FieldKind::SliderF, -10.0f, 10.0f},
     /// left mouse button held (read-only; frozen while ImGui has the mouse)
     {"button_0", OFF(MouseInput, buttons), FieldKind::Checkbox},
     /// right mouse button held (read-only)
@@ -510,6 +515,8 @@ static const FieldDesc kUIButton[] = {
     {"label", OFF(UIButton, label), FieldKind::Str},
     /// "name.LuaScript.fn" called on click (this entity as arg 1)
     {"target_url", OFF(UIButton, target_url), FieldKind::Str},
+    /// asset-relative PNG drawn left of the label (transparent ok); empty = label-only
+    {"icon", OFF(UIButton, icon), FieldKind::Str},
 };
 /// UICanvas | a UI canvas: its own GPU texture + quad; `w`/`h` are the full size in meters
 static const FieldDesc kUICanvas[] = {
@@ -615,11 +622,17 @@ static const FieldDesc kUIDragV3[] = {
     {"change_url", OFF(UIDragV3, change_url), FieldKind::Str},
 };
 
+/// Name | entity name; writable so scripts can name generated entities (scene.name reads it)
+static const FieldDesc kName[] = {
+    {"id", OFF(Name, id), FieldKind::Str},
+};
+
 static const TypeDesc kTypes[] = {
     {"Transform", kTransform},
     {"Bind", kBind},
     {"AnimationClip", kAnimationClip},
     {"AnimationPlayer", kAnimationPlayer},
+    {"Name", kName},
     {"UIWidget", kUIWidget},
     {"UIButton", kUIButton},
     {"UICanvas", kUICanvas},

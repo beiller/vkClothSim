@@ -128,7 +128,7 @@ private:
         VkDeviceMemory modelMem[kRing] = {};
         VkDescriptorSet set[kRing] = {};
         VkDescriptorSet setTrans[kRing] = {};
-        int tex[4] = {-2, -2, -2, -2};
+        int tex[5] = {-2, -2, -2, -2, -2};
         int alphaMode = 0;
         float refraction = 0.0f;
         bool visible = true;
@@ -210,7 +210,7 @@ private:
     VkDeviceMemory m_tmMem[kRing] = {};
     VkImageView m_tmSrcView = VK_NULL_HANDLE;
 
-    static constexpr int kTexChannels = 4;
+    static constexpr int kTexChannels = 5;
 
     std::vector<GpuMesh> m_geoms;
     std::vector<InstancedMesh> m_insts;

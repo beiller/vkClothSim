@@ -181,7 +181,7 @@ target_link_libraries(3dsim_xr PUBLIC 3dsim_core PRIVATE Vulkan::Vulkan glfw)
 add_library(3dsim_ui STATIC
     src/ui/ui.cpp)
 target_compile_features(3dsim_ui PRIVATE cxx_std_23)
-target_include_directories(3dsim_ui PRIVATE ${CMAKE_SOURCE_DIR}/src/ui ${CMAKE_SOURCE_DIR}/src/io ${GEN_DIR})
+target_include_directories(3dsim_ui PRIVATE ${CMAKE_SOURCE_DIR}/src/ui ${CMAKE_SOURCE_DIR}/src/io ${GEN_DIR} ${CMAKE_SOURCE_DIR}/lib/stb)
 target_link_libraries(3dsim_ui PUBLIC 3dsim_core imgui PRIVATE Vulkan::Vulkan glfw)
 
 add_library(3dsim_graphics STATIC

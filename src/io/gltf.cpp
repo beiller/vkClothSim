@@ -464,6 +464,7 @@ struct GltfCtx {
     std::vector<entt::entity> skinChars;
     std::vector<PendingPrim> pending;
     std::vector<std::string> usedNames;
+    std::string namePrefix;
 };
 
 void gltfWarn(const std::string& fileBase, const std::string& msg) {
@@ -513,7 +514,7 @@ struct MatVals {
         int32_t idx, coord;
         bool srgb;
     };
-    std::array<Slot, 4> slots;
+    std::array<Slot, 5> slots;
 };
 
 MatVals matVals(const tg3_material& gm, const std::string& fileBase) {
@@ -529,6 +530,7 @@ MatVals matVals(const tg3_material& gm, const std::string& fileBase) {
     v.slots[1] = {"texMR", pbr.metallic_roughness_texture.index, pbr.metallic_roughness_texture.tex_coord, false};
     v.slots[2] = {"texNormal", gm.normal_texture.index, gm.normal_texture.tex_coord, false};
     v.slots[3] = {"texEmissive", gm.emissive_texture.index, gm.emissive_texture.tex_coord, true};
+    v.slots[4] = {"texTransmission", -1, 0, false}; // weight map: linear data, filled by the extension below
     v.hasNormal = gm.normal_texture.index >= 0;
     if (v.hasNormal)
         v.normalScale = (float)gm.normal_texture.scale;
@@ -550,8 +552,19 @@ MatVals matVals(const tg3_material& gm, const std::string& fileBase) {
             const auto& od = ext.object_data[j];
             if (s(od.key) == "transmissionFactor" && od.value.type == TG3_VALUE_REAL)
                 tf = od.value.real_val;
-            if (s(od.key) == "transmissionTexture" && od.value.type == TG3_VALUE_INT && od.value.int_val >= 0)
-                gltfWarn(fileBase, "transmissionTexture is not supported (ignored; use transmissionFactor)");
+            if (s(od.key) == "transmissionTexture") {
+                // tg3 delivers texture-info as a nested object ({index, texCoord}); some files flatten to int
+                const tg3_value& tv = od.value;
+                int32_t ti = -1;
+                if (tv.type == TG3_VALUE_INT)
+                    ti = tv.int_val;
+                else if (tv.type == TG3_VALUE_OBJECT)
+                    for (uint32_t k = 0; k < tv.object_count; ++k)
+                        if (s(tv.object_data[k].key) == "index" && tv.object_data[k].value.type == TG3_VALUE_INT)
+                            ti = tv.object_data[k].value.int_val;
+                if (ti >= 0)
+                    v.slots[4] = {"texTransmission", ti, 0, false};
+            }
         }
         if (tf > 0.0)
             v.refraction = (float)tf;
@@ -642,6 +655,8 @@ entt::entity materialFor(GltfCtx& c, int32_t matIdx) {
             p = &mat.texMR; // NOLINT(clang-diagnostic-string-compare)
         else if (f == "texNormal")
             p = &mat.texNormal; // NOLINT(clang-diagnostic-string-compare)
+        else if (f == "texTransmission")
+            p = &mat.texTransmission; // NOLINT(clang-diagnostic-string-compare)
         else
             p = &mat.texEmissive;
         *p = textureForTexture(c, i, srgb);
@@ -702,7 +717,7 @@ void finishSkinned(GltfCtx& c) {
         }
         if (c.skinChars[skin] == entt::null) {
             const tg3_skin& sk = c.m->skins[skin];
-            const std::string skelName = s(sk.name);
+            const std::string skelName = c.namePrefix + s(sk.name);
             std::vector<entt::entity> jointEntities;
             jointEntities.resize(sk.joints_count);
             for (uint32_t i = 0; i < sk.joints_count; ++i) {
@@ -882,7 +897,7 @@ entt::entity buildNode(GltfCtx& c, int32_t nodeIdx, entt::entity parent) {
     }
     entt::entity e = c.reg.create();
     const std::string name = s(n.name).empty() ? "node" + std::to_string(nodeIdx) : s(n.name);
-    setName(c.reg, e, c.fileBase + "/" + name);
+    setName(c.reg, e, c.namePrefix + name);
     c.reg.emplace<Transform>(e, t);
     c.nodeEntities[nodeIdx] = e;
     if (parent != entt::null)
@@ -945,6 +960,7 @@ struct GltfTblCtx {
     std::map<int32_t, std::string> nodeKeys;
     std::map<int32_t, std::vector<std::string>> skinMeshes;
     std::map<int32_t, std::string> skinPlacement;
+    std::string ns;
 };
 
 CompField fNum(const std::string& name, float v) {
@@ -991,9 +1007,10 @@ CompField fStrArr(const std::string& name, const std::vector<std::string>& a) {
 }
 
 std::string uniqueNameT(GltfTblCtx& c, const std::string& base) {
-    std::string n = base;
+    const std::string prefixed = c.ns.empty() ? base : c.ns + "/" + base;
+    std::string n = prefixed;
     for (int i = 2; std::ranges::find(c.usedNames, n) != c.usedNames.end(); ++i)
-        n = base + "#" + std::to_string(i);
+        n = prefixed + "#" + std::to_string(i);
     c.usedNames.insert(n);
     return n;
 }
@@ -1328,6 +1345,7 @@ void extractAnim(const tg3_model& m, uint32_t animIdx, const std::string& fileBa
         }
         clip.targets.push_back(tn + ".Transform." + field);
         clip.interps.push_back((float)iv);
+        clip.widths.push_back(field == "quat" ? 4 : 3);
         if (clip.trackStart.empty())
             clip.trackStart.push_back(0.0f);
         clip.times.insert(clip.times.end(), tin.begin(), tin.end());
@@ -1368,7 +1386,8 @@ int32_t skinOfNode(const tg3_model& m, int32_t ni) {
 
 } // namespace
 
-entt::entity loadGltf(entt::registry& reg, entt::entity e, const std::string& path, std::string& err) {
+entt::entity loadGltf(entt::registry& reg, entt::entity e, const std::string& path, const std::string& ns,
+                      std::string& err) {
     tg3_model model;
     std::string fileBase, baseDir, fileId;
     if (!parseGltfFile(path, model, fileBase, baseDir, fileId, err))
@@ -1384,13 +1403,14 @@ entt::entity loadGltf(entt::registry& reg, entt::entity e, const std::string& pa
     if (!reg.try_get<Transform>(e))
         reg.emplace<Transform>(e);
     GltfCtx c{reg, &model, fileBase, fileId, baseDir, e, {}, {}};
+    c.namePrefix = (ns.empty() ? fileBase : ns) + "/";
     c.materials.assign(model.materials_count, entt::null);
     c.nodeEntities.assign(model.nodes_count, entt::null);
     c.skinChars.assign(model.skins_count, entt::null);
     for (uint32_t i = 0; i < scene.nodes_count; ++i)
         buildNode(c, scene.nodes[i], e);
     finishSkinned(c);
-    const std::string prefix = fileBase + "/";
+    const std::string prefix = c.namePrefix;
     for (uint32_t ai = 0; ai < model.animations_count; ++ai) {
         AnimationClip clip;
         extractAnim(
@@ -1424,7 +1444,7 @@ entt::entity loadGltf(entt::registry& reg, entt::entity e, const std::string& pa
     return e;
 }
 
-bool gltfToData(const std::string& path, GltfTableData& out, std::string& err) {
+bool gltfToData(const std::string& path, const std::string& ns, GltfTableData& out, std::string& err) {
     tg3_model model;
     std::string fileBase, baseDir, fileId;
     if (!parseGltfFile(path, model, fileBase, baseDir, fileId, err))
@@ -1438,6 +1458,7 @@ bool gltfToData(const std::string& path, GltfTableData& out, std::string& err) {
         return false;
     }
     GltfTblCtx c{&model, fileBase, fileId, baseDir, {}, {}, {}, {}, {}, {}};
+    c.ns = ns;
     for (uint32_t i = 0; i < scene.nodes_count; ++i)
         nodeToTable(c, scene.nodes[i], "", out);
     for (const auto& [skin, meshKeys] : c.skinMeshes) {

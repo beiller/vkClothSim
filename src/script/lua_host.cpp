@@ -121,6 +121,10 @@ void SceneScript::init(Engine& w) {
     lua_setglobal(L, "physics");
 
     lua_newtable(L);
+    luaRegisterAnimationTable(L, this);
+    lua_setglobal(L, "animation");
+
+    lua_newtable(L);
     luaRegisterSoftTable(L, this);
     lua_setglobal(L, "soft");
 
@@ -581,7 +585,7 @@ void SceneScript::activateScripts() {
     }
 }
 
-/// script-vars | a script's top-level non-locals are its vars (a `local` stays private); they are mirrored into typed C++ maps every frame — pulled after every hook pass, pushed back before — and are bindable through `name.LuaScript.var` URLs; numbers map to float, booleans and strings stay typed, 3/4-number tables become vec3/quat slots, and dotted sub-paths address members (`hello.LuaScript.pos.x`)
+/// script-vars | a script's top-level non-locals are its vars (a `local` stays private); they are mirrored into typed C++ maps every frame — pulled after every hook pass, pushed back before — and are bindable through `name.LuaScript.var` URLs; numbers map to float, booleans and strings stay typed, and flat 3/4-number tables become vec3/quat slots. Nested tables are data, not vars: they are never walked (keep them local).
 static void pullValue(lua_State* L, int idx, const std::string& key, LuaScript& ls) {
     if (lua_isnumber(L, idx)) {
         ls.varsF[key] = (float)lua_tonumber(L, idx);
@@ -597,33 +601,23 @@ static void pullValue(lua_State* L, int idx, const std::string& key, LuaScript& 
     }
     if (!lua_istable(L, idx))
         return;
-
+    // flat number arrays only (vec3/quat): probing by index keeps sync off table walks entirely
+    const int len = (int)lua_rawlen(L, idx);
+    if (len != 3 && len != 4)
+        return;
     float vals[4]{};
-    int n = 0, nums = 0;
-    const int tAbs = lua_absindex(L, idx);
-    lua_pushnil(L);
-    while (lua_next(L, tAbs) != 0) {
-        ++n;
-        if (lua_isnumber(L, -1) && nums < 4)
-            vals[nums++] = (float)lua_tonumber(L, -1);
+    for (int i = 0; i < len; ++i) {
+        lua_geti(L, idx, i + 1);
+        const bool num = lua_isnumber(L, -1);
+        vals[i] = (float)lua_tonumber(L, -1);
         lua_pop(L, 1);
+        if (!num)
+            return;
     }
-    if (n == 3 && nums == 3) {
+    if (len == 3)
         ls.varsV3[key] = V3(vals[0], vals[1], vals[2]);
-        return;
-    }
-    if (n == 4 && nums == 4) {
+    else
         ls.varsQ[key] = Quat(vals[0], vals[1], vals[2], vals[3]);
-        return;
-    }
-
-    const std::string prefix = key.empty() ? "" : key + ".";
-    lua_pushnil(L);
-    while (lua_next(L, tAbs) != 0) {
-        if (const char* k = lua_tostring(L, -2))
-            pullValue(L, -1, prefix + k, ls);
-        lua_pop(L, 1);
-    }
 }
 
 static void setDotted(lua_State* L, int baseIdx, const std::string& key, int valAbs) {

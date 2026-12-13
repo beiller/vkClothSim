@@ -72,5 +72,6 @@ void luaRegisterUi(lua_State* L, SceneScript* host);
 void luaRegisterEngineTable(lua_State* L, SceneScript* host);
 void luaRegisterGraphicsTable(lua_State* L, SceneScript* host);
 void luaRegisterPhysicsTable(lua_State* L, SceneScript* host);
+void luaRegisterAnimationTable(lua_State* L, SceneScript* host);
 void luaRegisterSoftTable(lua_State* L, SceneScript* host);
 void luaRegisterInputTable(lua_State* L, SceneScript* host);

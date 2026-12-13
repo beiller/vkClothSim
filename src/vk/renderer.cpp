@@ -62,6 +62,7 @@ std::vector<VkDescriptorSetLayoutBinding> meshBinds() {
         {10, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
         {11, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
         {14, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
+        {16, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT}, // transmission weight
         {12, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
         {13, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
         {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
@@ -520,7 +521,7 @@ void Renderer::flushFrees() {
 }
 
 void Renderer::setTexture(int inst, int channel, int texId) {
-    static const int kBinding[kTexChannels] = {6, 7, 11, 14};
+    static const int kBinding[kTexChannels] = {6, 7, 11, 14, 16};
     InstancedMesh& im = m_insts[inst];
     if (im.tex[channel] == texId)
         return;
@@ -647,7 +648,8 @@ void Renderer::prepBuffers(entt::registry& reg) {
                 normalScale = mat->normalScale;
                 ssssScale = mat->ssssScale;
                 ssssSplit = mat->ssssSplit;
-                const entt::entity slots[kTexChannels] = {mat->tex, mat->texMR, mat->texNormal, mat->texEmissive};
+                const entt::entity slots[kTexChannels] = {mat->tex, mat->texMR, mat->texNormal, mat->texEmissive,
+                                                          mat->texTransmission};
                 for (int c = 0; c < kTexChannels; ++c)
                     setTexture(inst, c, textureFor(slots[c], reg));
             }

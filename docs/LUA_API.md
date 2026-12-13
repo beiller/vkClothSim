@@ -52,12 +52,14 @@ Do not edit by hand; re-run the generator after API changes. Every function must
   - [`math.qrot(q: quat, v: vec3) -> vec3`](#mathqrotq-quat-v-vec3---vec3)
   - [`math.qfromto(a: vec3, b: vec3) -> quat`](#mathqfromtoa-vec3-b-vec3---quat)
 - [graphics](#graphics)
-  - [`graphics.gltf(path: string) -> table`](#graphicsgltfpath-string---table)
+  - [`graphics.gltf(path: string, opts?: table) -> table`](#graphicsgltfpath-string-opts-table---table)
   - [`graphics.load_texture(path: string, name?: string) -> entity`](#graphicsloadtexturepath-string-name-string---entity)
   - [`graphics.render_texture(w: int, h: int, name?: string) -> entity`](#graphicsrendertexturew-int-h-int-name-string---entity)
 - [physics](#physics)
   - [`physics.fit_capsule(pos: number[], nrm?: number[], opts?: table) -> table, err`](#physicsfitcapsulepos-number-nrm-number-opts-table---table-err)
-  - [`physics.raycast(origin: vec3, dir: vec3, maxDist: number, excludes?: table, layer?: int) -> table|nil`](#physicsraycastorigin-vec3-dir-vec3-maxdist-number-excludes-table-layer-int---tablenil)
+  - [`physics.raycast(vec3, vec3, number, table?, int) -> none`](#physicsraycastvec3-vec3-number-table-int---none)
+  - [`physics.raycast_screen(mx: number, my: number, maxDist: number, excludes?: table, cam?: entity, layer?: int) -> table|nil`](#physicsraycastscreenmx-number-my-number-maxdist-number-excludes-table-cam-entity-layer-int---tablenil)
+  - [`physics.screen_ray(mx, my, cam?) -> {origin, dir}|nil`](#physicsscreenraymx-my-cam---origin-dirnil)
   - [`physics.convex_decompose(mesh: entity|table, maxHulls?: number, maxVertsPerHull?: number, threshold?: number) -> table`](#physicsconvexdecomposemesh-entitytable-maxhulls-number-maxvertsperhull-number-threshold-number---table)
   - [`physics.collision_exception(a: entity, b: entity, on?: bool)`](#physicscollisionexceptiona-entity-b-entity-on-bool)
 - [soft](#soft)
@@ -73,6 +75,7 @@ Do not edit by hand; re-run the generator after API changes. Every function must
   - [`engine.performance_metrics() -> string`](#engineperformancemetrics---string)
 - [input](#input)
   - [`input.key_down(kb: entity, code: number) -> bool`](#inputkeydownkb-entity-code-number---bool)
+  - [`input.mouse_grabbed([b]) -> bool`](#inputmousegrabbedb---bool)
 - [components (emplace / replace)](#components-emplace--replace)
   - [Transform](#transform)
   - [Bind](#bind)
@@ -121,6 +124,8 @@ Do not edit by hand; re-run the generator after API changes. Every function must
   - [`_on_ready(inst)`](#onreadyinst)
   - [`_animate(inst, dt)`](#animateinst-dt)
   - [`_physics(inst, dt)`](#physicsinst-dt)
+  - [`_on_trigger_enter(inst, other)`](#ontriggerenterinst-other)
+  - [`_on_trigger_exit(inst, other)`](#ontriggerexitinst-other)
 
 ## scene
 
@@ -342,9 +347,9 @@ the shortest rotation mapping direction a onto b (both normalized internally); h
 
 ## graphics
 
-### `graphics.gltf(path: string) -> table`
+### `graphics.gltf(path: string, opts?: table) -> table`
 
-parse a glTF file as a name->node map (node = component-name -> field table) without creating world entities - pass the result to scene.spawn to materialize it. Nodes carry Transform, Parent, Geometry, Renderable, Material, Skeleton, AnimationClip and AnimationPlayer components; refs inside are strings that scene.spawn resolves. Compat form: graphics.gltf(e, path) loads straight into entity e and returns e.
+parse a glTF file as a name->node map (node = component-name -> field table) without creating world entities - pass the result to scene.spawn to materialize it. Nodes carry Transform, Parent, Geometry, Renderable, Material, Skeleton, AnimationClip and AnimationPlayer components; refs inside are strings that scene.spawn resolves. opts.ns prefixes every generated name ("ns/node", "ns/anim.AnimationPlayer") so the same file can be loaded several times without name clashes. Compat form: graphics.gltf(e, path, opts?) loads straight into entity e and returns e.
 
 ### `graphics.load_texture(path: string, name?: string) -> entity`
 
@@ -366,14 +371,17 @@ if not fit then error(err) end
 for _, p in ipairs(fit.parts) do print(p.length, p.rms_error) end
 ```
 
-### `physics.raycast(origin: vec3, dir: vec3, maxDist: number, excludes?: table, layer?: int) -> table|nil`
+### `physics.raycast(vec3, vec3, number, table?, int) -> none`
 
-rigid-body raycast against the Jolt world. Returns {hit = true, pos = {x,y,z}, dist = number, entity = entity} (entity omitted when the hit body has no owning entity), or nil when nothing is hit within maxDist. `excludes` is an array of entities whose colliders are skipped; `layer` restricts the cast to bodies on that collision layer (default: all layers, including kLayerOff = 7).
+_no description_
 
-```lua
-local h = physics.raycast({0, 5, 0}, {0, -1, 0}, 10)
-if h then print("floor at", h.pos[2]) end
-```
+### `physics.raycast_screen(mx: number, my: number, maxDist: number, excludes?: table, cam?: entity, layer?: int) -> table|nil`
+
+raycast from the camera through a window cursor position (same coordinates as MouseInput.x/y). `cam` defaults to the active camera; `layer` restricts the cast to bodies on that collision layer (default: all layers). Returns the same hit table as physics.raycast; nil without a window/camera or on no hit.
+
+### `physics.screen_ray(mx, my, cam?) -> {origin, dir}|nil`
+
+the world-space ray through cursor pixel (mx,my) from the camera (the active one when omitted). No cast is performed - use raycast_screen for that.
 
 ### `physics.convex_decompose(mesh: entity|table, maxHulls?: number, maxVertsPerHull?: number, threshold?: number) -> table`
 
@@ -438,6 +446,10 @@ the engine's per-frame performance summary (fps + per-phase ms averages), refres
 
 true while key `code` (a GLFW key code, e.g. 65 = 'A', 32 = space) is held on the KeyboardInput entity kb; false for out-of-range codes or when kb has no KeyboardInput. Find the entity with scene.find_components("KeyboardInput").
 
+### `input.mouse_grabbed([b]) -> bool`
+
+get/set whether a scene script is actively grabbing a body with the mouse. camera.lua stops LMB orbiting while this is true, so a grab-drag doesn't spin the view.
+
 ## components (emplace / replace)
 
 _Emplaced via `scene.emplace(e, "Type", {fields})`, replaced via `scene.replace(...)`; all fields are optional (defaults come from the C++ struct). Entity refs accept an entity or a named-entity string._
@@ -482,7 +494,7 @@ keyframe clip asset: duration + per-track target URLs and flat keyframe arrays (
 
 ### AnimationPlayer
 
-plays an AnimationClip: `clip` = clip entity ref, time/speed, loop 0=once 1=loop 2=pingpong, playing start/stop
+plays an AnimationClip: `clip` = clip entity ref, time/speed, loop 0=once 1=loop 2=pingpong, playing start/stop, strength contribution weight (players sharing a target field blend by relative weight)
 
 | field | type | range | description |
 |---|---|---|---|
@@ -491,6 +503,7 @@ plays an AnimationClip: `clip` = clip entity ref, time/speed, loop 0=once 1=loop
 | speed | number | [-4.0, 4.0] | playback rate (negative = reverse) |
 | loop | int | [0.0, 2.0] | 0 = once (clamped), 1 = loop, 2 = pingpong |
 | playing | bool |  | pause/resume playback |
+| strength | number | [0.0, 1.0] | same field blend by relative weight (crossfade) - ANIMATION_BLEND_PLAN.md |
 
 ### UIWidget
 
@@ -535,8 +548,8 @@ an ImGui window filling its canvas; `pos` comes from the canvas Transform (set i
 |---|---|---|---|
 | title | string |  | window title bar text |
 | canvas | entity-ref |  | the UICanvas entity this window is drawn on |
-| w | number |  | window width in pixels (the canvas Transform places it) |
-| h | number |  | window height in pixels |
+| w | number | [1.0, 2000.0] | window width in pixels (the canvas Transform places it) |
+| h | number | [1.0, 2000.0] | window height in pixels |
 | flags | int | [0.0, 1000000.0] | ImGui window flags (e.g. 294 = no move/collapse/resize/settings) |
 | order | int | [0.0, 10000.0] | layout order among windows on the same canvas |
 
@@ -572,9 +585,9 @@ a float slider; `change_url` is called with this entity as arg 1 while the user 
 | field | type | range | description |
 |---|---|---|---|
 | label | string |  | slider label |
-| value | number |  | current value (bound live via Bind when present) |
-| lo | number |  | minimum |
-| hi | number |  | maximum |
+| value | number | [-1000.0, 1000.0] | current value (bound live via Bind when present) |
+| lo | number | [-1000.0, 1000.0] | minimum |
+| hi | number | [-1000.0, 1000.0] | maximum |
 | fmt | string |  | printf format for the readout (e.g. "%.2f") |
 | change_url | string |  | "name.LuaScript.fn" called while the user drags (this entity as arg 1) |
 
@@ -585,9 +598,9 @@ an integer slider; `change_url` is called with this entity as arg 1 while the us
 | field | type | range | description |
 |---|---|---|---|
 | label | string |  | slider label |
-| value | int |  | current value (bound live via Bind when present) |
-| lo | int |  | minimum |
-| hi | int |  | maximum |
+| value | int | [-1000.0, 1000.0] | current value (bound live via Bind when present) |
+| lo | int | [-1000.0, 1000.0] | minimum |
+| hi | int | [-1000.0, 1000.0] | maximum |
 | change_url | string |  | "name.LuaScript.fn" called while the user drags (this entity as arg 1) |
 
 ### UICheckbox
@@ -623,7 +636,7 @@ a 3D drag gizmo; `change_url` is called with this entity as arg 1 while the user
 
 ### Material
 
-PBR material: baseColor/emissive (vec3), metallic/roughness [0,1], up to 4 texture refs (tex/texMR/texNormal/texEmissive), alphaMode 0=opaque 1=mask 2=blend, SSS and refraction
+PBR material: baseColor/emissive (vec3), metallic/roughness [0,1], up to 5 texture refs (tex/texMR/texNormal/texEmissive/texTransmission), alphaMode 0=opaque 1=mask 2=blend, SSS and refraction
 
 | field | type | range | description |
 |---|---|---|---|
@@ -635,6 +648,7 @@ PBR material: baseColor/emissive (vec3), metallic/roughness [0,1], up to 4 textu
 | texMR | entity-ref |  | glTF metallicRoughness texture (G = roughness, B = metallic) |
 | texNormal | entity-ref |  | normal map; strength scaled by normalScale |
 | texEmissive | entity-ref |  | emissive texture (multiplied with emissive) |
+| texTransmission | entity-ref |  | transmission weight texture (G channel); multiplied with refraction per pixel |
 | alphaMode | int | [0.0, 2.0] | 0 = opaque, 1 = mask (discard where alpha < alphaCutoff), 2 = blend |
 | alphaCutoff | number | [0.0, 1.0] | discard threshold in mask mode |
 | alpha | number | [0.0, 1.0] | constant opacity multiplier (mask/blend) |
@@ -742,6 +756,7 @@ Jolt kinematic (script-driven) body: `colliders` = collider entities; layer = co
 |---|---|---|---|
 | colliders | entity[] |  | collider entities attached to this body; move it by writing its Transform |
 | layer | int |  | collision object layer 0..7; 7 (kLayerOff) disables all collisions for the body |
+| sensor | bool |  | trigger (sensor) volume: fires _on_trigger_enter/_on_trigger_exit on its script, no collision response |
 
 ### CapsuleShape
 
@@ -964,3 +979,11 @@ called every frame with the frame delta time in seconds
 ### `_physics(inst, dt)`
 
 called every physics tick (fixed rate, default 60 Hz, --phys-hz) before the Jolt step, with the tick dt; the place to write kinematic poses
+
+### `_on_trigger_enter(inst, other)`
+
+called when a body enters this entity's sensor volume (KinematicBody.sensor = true); other is the entering entity; edge-triggered, once per entry
+
+### `_on_trigger_exit(inst, other)`
+
+called when a body leaves that sensor volume

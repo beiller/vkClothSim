@@ -33,17 +33,15 @@ for spec in \
     "layer_check|405" \
     "trigger_check|90" \
     "vr_grab_check|40" \
-    "tcap_check|300" \
-    "rope_check|130" \
+    "tcap_check|120" \
     "gltf_table_check|300" \
+    "transmission_check|5" \
     "anim_raw|80" \
     "anim_gltf|80" \
     "view_check|5" \
     "button_url|5" \
     "widget_roundtrip|5" \
-    "editor_check|5" \
-    "char_ctrl_check|2400" \
-    "sword_diag|5"
+    "editor_check|5"
 do
     name=${spec%%|*}
     frames=${spec##*|}

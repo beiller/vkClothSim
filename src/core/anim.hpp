@@ -198,7 +198,9 @@ inline void animResolveTracks(const entt::registry& reg, const AnimationClip& c,
         AnimTrack& k = trks[i];
         if (k.n < 1)
             continue;
-        const int wf = k.wf > 0 ? k.wf : 3; // unresolved width: assume vec3, offsets after this track may drift
+        const int wf = (!c.widths.empty() && i < c.widths.size())
+                           ? (int)c.widths[i]
+                           : (k.wf > 0 ? k.wf : 3); // legacy clips without widths: unresolved assumes vec3
         if (k.wf == 0) {
             vOff += (size_t)k.n * (size_t)wf;
             tanBase += (k.n > 1 ? (size_t)2 * (size_t)(k.n - 1) : 0) * (size_t)wf;

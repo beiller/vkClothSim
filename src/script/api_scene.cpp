@@ -1,3 +1,5 @@
+#include <GLFW/glfw3.h>
+
 #include "app/engine.hpp"
 #include "assets.hpp"
 #include "gltf.hpp"
@@ -7,11 +9,12 @@
 #include "systems.hpp"
 #include "url.hpp"
 #include "vk/vkapp.hpp"
-#include <GLFW/glfw3.h>
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <unordered_map>
 
 namespace {
 
@@ -233,17 +236,28 @@ void pushFieldsTable(lua_State* L, const CompFields& fields) {
     }
 }
 
-/// graphics.gltf(path: string) -> table | parse a glTF file as a name->node map (node = component-name -> field table)
-/// without creating world entities - pass the result to scene.spawn to materialize it. Nodes carry Transform, Parent,
-/// Geometry, Renderable, Material, Skeleton, AnimationClip and AnimationPlayer components; refs inside are strings that
-/// scene.spawn resolves. Compat form: graphics.gltf(e, path) loads straight into entity e and returns e.
+static std::string gltfNsOption(lua_State* L, int idx) {
+    if (!lua_istable(L, idx))
+        return "";
+    lua_getfield(L, idx, "ns");
+    const std::string ns = lua_isstring(L, -1) ? lua_tostring(L, -1) : "";
+    lua_pop(L, 1);
+    return ns;
+}
+
+/// graphics.gltf(path: string, opts?: table) -> table | parse a glTF file as a name->node map (node = component-name ->
+/// field table) without creating world entities - pass the result to scene.spawn to materialize it. Nodes carry
+/// Transform, Parent, Geometry, Renderable, Material, Skeleton, AnimationClip and AnimationPlayer components; refs
+/// inside are strings that scene.spawn resolves. opts.ns prefixes every generated name ("ns/node",
+/// "ns/anim.AnimationPlayer") so the same file can be loaded several times without name clashes. Compat form:
+/// graphics.gltf(e, path, opts?) loads straight into entity e and returns e.
 int lGltf(lua_State* L) {
     Engine& w = SceneScript::sSelf(L)->w();
     if (lua_isnumber(L, 1)) {
         const entt::entity e = luaReadEnt(L, 1);
         const std::string path = luaL_checkstring(L, 2);
         std::string err;
-        if (loadGltf(w.reg, e, path, err) == entt::null)
+        if (loadGltf(w.reg, e, path, gltfNsOption(L, 3), err) == entt::null)
             return luaL_error(L, "graphics.gltf: %s", err.c_str());
         luaPushEnt(L, e);
         return 1;
@@ -251,7 +265,7 @@ int lGltf(lua_State* L) {
     const std::string path = luaL_checkstring(L, 1);
     GltfTableData data;
     std::string err;
-    if (!gltfToData(path, data, err))
+    if (!gltfToData(path, gltfNsOption(L, 2), data, err))
         return luaL_error(L, "graphics.gltf: %s", err.c_str());
     LuaTable root(L, 0, (int)data.keys.size());
     for (const std::string& key : data.keys) {
@@ -497,8 +511,8 @@ int lRaycastScreen(lua_State* L) {
     const float x = 2.0f * mx / std::max(ww, 1) - 1.0f;
     const float y = 1.0f - 2.0f * my / std::max(wh, 1);
     const CameraView cv = cameraView(w.reg, cam, (float)ext.width / (float)std::max((int)ext.height, 1));
-    const V3 cd = {(x * 0.5f + 0.5f) * (cv.tanR - cv.tanL) + cv.tanL,
-                   (y * 0.5f + 0.5f) * (cv.tanU - cv.tanD) + cv.tanD, -1.0f};
+    const V3 cd = {(x * 0.5f + 0.5f) * (cv.tanR - cv.tanL) + cv.tanL, (y * 0.5f + 0.5f) * (cv.tanU - cv.tanD) + cv.tanD,
+                   -1.0f};
     const Mat4 c2w = glm::transpose(cv.view);
     const V3 d = glm::normalize(c2w[0] * cd.x + c2w[1] * cd.y + c2w[2] * cd.z);
     int layer = -1;
@@ -529,8 +543,8 @@ static int lScreenRay(lua_State* L) {
     const float x = 2.0f * mx / std::max(ww, 1) - 1.0f;
     const float y = 1.0f - 2.0f * my / std::max(wh, 1);
     const CameraView cv = cameraView(w.reg, cam, (float)ext.width / (float)std::max((int)ext.height, 1));
-    const V3 cd = {(x * 0.5f + 0.5f) * (cv.tanR - cv.tanL) + cv.tanL,
-                   (y * 0.5f + 0.5f) * (cv.tanU - cv.tanD) + cv.tanD, -1.0f};
+    const V3 cd = {(x * 0.5f + 0.5f) * (cv.tanR - cv.tanL) + cv.tanL, (y * 0.5f + 0.5f) * (cv.tanU - cv.tanD) + cv.tanD,
+                   -1.0f};
     const Mat4 c2w = glm::transpose(cv.view);
     const V3 d = glm::normalize(c2w[0] * cd.x + c2w[1] * cd.y + c2w[2] * cd.z);
     LuaTable t(L);
@@ -541,10 +555,10 @@ static int lScreenRay(lua_State* L) {
     return 1;
 }
 
-/// physics.convex_decompose(mesh: entity|table, maxHulls?: number, maxVertsPerHull?: number, threshold?: number) -> table |
-/// decompose a mesh into convex hulls (CoACD). `mesh` is an entity with Geometry or a raw Geometry field table {pos,
-/// nrm?, uv?, idx}. Returns an array of hulls, each a flat {x,y,z,...} point list ready for ConvexHullShape.points;
-/// falls back to one hull of all vertices on degenerate input.
+/// physics.convex_decompose(mesh: entity|table, maxHulls?: number, maxVertsPerHull?: number, threshold?: number) ->
+/// table | decompose a mesh into convex hulls (CoACD). `mesh` is an entity with Geometry or a raw Geometry field table
+/// {pos, nrm?, uv?, idx}. Returns an array of hulls, each a flat {x,y,z,...} point list ready for
+/// ConvexHullShape.points; falls back to one hull of all vertices on degenerate input.
 int lConvexDecompose(lua_State* L) {
     Engine& w = SceneScript::sSelf(L)->w();
     Mesh mesh;
@@ -772,7 +786,196 @@ static int lAnimate(lua_State* L) {
     return 1;
 }
 
+/// animation.retarget(srcClip: entity, dstNs: string, hipPosScale?: number) -> newClipEntity | bake an
+/// external clip into a target rig's namespace: translation tracks are re-anchored from the source bone's
+/// rest space onto the target bone's rest (delta x world-scale ratio, Y additionally x the common-joint
+/// height ratio), so playback's absolute writes land correctly; rotation and scale pass through unchanged.
+/// hipPosScale (default 1) is an artist knob scaling the Hips track's delta for rigs whose collapse depth
+/// still reads wrong after the proportion correction. Tracks whose source or target bone is missing are
+/// dropped (warned). Rests are read at call time - run before any animation has written the bones.
+static int lRetarget(lua_State* L) {
+    Engine& w = SceneScript::sSelf(L)->w();
+    const entt::entity src = luaReadEnt(L, 1);
+    const std::string dstNs = luaL_checkstring(L, 2);
+    const float hipScale = lua_isnumber(L, 3) ? (float)lua_tonumber(L, 3) : 1.0f;
+    const AnimationClip* c = w.reg.try_get<AnimationClip>(src);
+    if (!c)
+        return luaL_error(L, "animation.retarget: no AnimationClip on entity");
+    if (c->trackStart.size() < c->targets.size() + 1)
+        return luaL_error(L, "animation.retarget: clip has malformed trackStart");
+
+    std::unordered_map<std::string, entt::entity> names;
+    for (auto [e, n] : w.reg.view<Name>().each())
+        names[n.id] = e;
+
+    // world rest position per entity: local T*R*S composed up the Parent chain (memoized)
+    std::unordered_map<entt::entity, Mat4> matCache;
+    std::function<Mat4(entt::entity)> matOf = [&](entt::entity e) -> Mat4 {
+        auto it = matCache.find(e);
+        if (it != matCache.end())
+            return it->second;
+        Mat4 m(1.0f);
+        if (const auto* t = w.reg.try_get<Transform>(e)) {
+            const auto* p = w.reg.try_get<Parent>(e);
+            m = (p && p->e != entt::null ? matOf(p->e) : Mat4(1.0f)) * t->toMat4();
+        }
+        matCache[e] = m;
+        return m;
+    };
+
+    // Y-axis proportion correction: common joints (present in both rigs) give each rig's rest world-Y
+    // extent; the authored vertical fall is scaled by dstHeight/srcHeight so a collapse lands at
+    // proportionally correct height on differently-proportioned rigs. X/Z keep the plain scale ratio.
+    float rY = 1.0f;
+    {
+        float srcMin = 1e9f, srcMax = -1e9f, dstMin = 1e9f, dstMax = -1e9f;
+        for (const std::string& url : c->targets) {
+            const size_t lastDot = url.rfind('.');
+            const size_t splitDot = lastDot == std::string::npos ? std::string::npos : url.rfind('.', lastDot - 1);
+            if (splitDot == std::string::npos)
+                continue;
+            const std::string name = url.substr(0, splitDot);
+            const size_t slash = name.find('/');
+            const std::string bone = slash == std::string::npos ? name : name.substr(slash + 1);
+            auto sit = names.find(name);
+            auto dit = names.find(dstNs + "/" + bone);
+            if (sit == names.end() || dit == names.end())
+                continue; // leaf bones missing on one side: not a common joint
+            const float sy = matOf(sit->second)[3][1];
+            const float dy = matOf(dit->second)[3][1];
+            srcMin = std::min(srcMin, sy);
+            srcMax = std::max(srcMax, sy);
+            dstMin = std::min(dstMin, dy);
+            dstMax = std::max(dstMax, dy);
+        }
+        const float srcH = srcMax - srcMin, dstH = dstMax - dstMin;
+        if (srcH > 1e-6f && dstH > 1e-6f) {
+            rY = dstH / srcH;
+            rY = std::clamp(rY, 0.25f, 4.0f); // guard against degenerate rigs
+        }
+    }
+
+    auto worldScale = [&](entt::entity e) {
+        float s = 1.0f;
+        while (e != entt::null) {
+            if (const auto* t = w.reg.try_get<Transform>(e))
+                s *= t->scale.x;
+            const auto* p = w.reg.try_get<Parent>(e);
+            e = p ? p->e : entt::null;
+        }
+        return s;
+    };
+
+    AnimationClip out;
+    out.duration = c->duration;
+    int dropped = 0;
+    size_t srcTan = 0; // running offset into the source tangent array (dropped tracks still consume theirs)
+    size_t vOff = 0;   // running float offset into the source values array (widths differ per track)
+    const size_t nT = c->targets.size();
+    for (size_t i = 0; i < nT; ++i) {
+        const std::string& url = c->targets[i];
+        const size_t lastDot = url.rfind('.');
+        const size_t splitDot = lastDot == std::string::npos ? std::string::npos : url.rfind('.', lastDot - 1);
+        const std::string compField = splitDot == std::string::npos ? "" : url.substr(splitDot + 1);
+        std::string field;
+        if (compField == "Transform.pos")
+            field = "pos";
+        else if (compField == "Transform.quat")
+            field = "quat";
+        else if (compField == "Transform.scale")
+            field = "scale";
+
+        const size_t start = c->trackStart[i];
+        const size_t stop = c->trackStart[i + 1];
+        const int wdt = i < c->widths.size() ? (int)c->widths[i] : (field == "quat" ? 4 : 3);
+        const size_t nKeys = stop - start;
+        const size_t tanSeg = (nKeys > 1 ? 2 * (nKeys - 1) : 0) * (size_t)wdt;
+
+        bool keep = !field.empty();
+        std::string bone;
+        entt::entity srcE = entt::null, dstE = entt::null;
+        if (keep) {
+            const std::string name = url.substr(0, splitDot);
+            const size_t slash = name.find('/');
+            bone = slash == std::string::npos ? name : name.substr(slash + 1);
+            auto sit = names.find(name);
+            auto dit = names.find(dstNs + "/" + bone);
+            keep = sit != names.end() && dit != names.end();
+            if (keep) {
+                srcE = sit->second;
+                dstE = dit->second;
+                if (!w.reg.try_get<Transform>(srcE) || !w.reg.try_get<Transform>(dstE))
+                    keep = false;
+            }
+        }
+        if (!keep) {
+            ++dropped;
+            srcTan += tanSeg; // the source layout still contains this track's tangent segment
+            vOff += nKeys * (size_t)wdt;
+            continue;
+        }
+
+        float k = 1.0f;
+        V3 srcRest{}, dstRest{};
+        if (field == "pos") {
+            const float ss = worldScale(srcE), ds = worldScale(dstE);
+            if (ds > 1e-6f)
+                k = ss / ds; // equalize world-space motion across rigs with different root scales
+            srcRest = w.reg.get<Transform>(srcE).pos;
+            dstRest = w.reg.get<Transform>(dstE).pos;
+        }
+
+        out.trackStart.push_back((float)out.times.size());
+        out.targets.push_back(dstNs + "/" + bone + ".Transform." + field);
+        out.interps.push_back(i < c->interps.size() ? c->interps[i] : 0.0f);
+        out.widths.push_back((uint8_t)wdt);
+        out.times.insert(out.times.end(), c->times.begin() + (long)start, c->times.begin() + (long)stop);
+        if (field == "pos") {
+            const bool isHip = bone.size() >= 4 && bone.compare(bone.size() - 4, 4, "Hips") == 0;
+            for (size_t kk = start; kk < stop; ++kk)
+                for (int comp = 0; comp < 3; ++comp) {
+                    float kf = comp == 1 ? k * rY : k; // Y carries the proportion correction
+                    if (isHip)
+                        kf *= hipScale;
+                    out.values.push_back(dstRest[comp] +
+                                         (c->values[vOff + (kk - start) * wdt + comp] - srcRest[comp]) * kf);
+                }
+        } else {
+            out.values.insert(out.values.end(), c->values.begin() + (long)vOff,
+                             c->values.begin() + (long)(vOff + nKeys * wdt));
+        }
+        if (!c->tangents.empty()) {
+            const size_t avail = srcTan + tanSeg <= c->tangents.size() ? tanSeg : 0;
+            for (size_t t = 0; t < avail; ++t) {
+                const float v = c->tangents[srcTan + t];
+                if (field != "pos") {
+                    out.tangents.push_back(v);
+                } else {
+                    // derivatives scale with the offset factor; Y also carries the proportion correction
+                    const float kf = (t % wdt) == 1 ? k * rY : k;
+                    out.tangents.push_back(v * kf);
+                }
+            }
+        }
+        srcTan += tanSeg;
+        vOff += nKeys * (size_t)wdt;
+    }
+    out.trackStart.push_back((float)out.times.size());
+
+    const entt::entity dst = w.reg.create();
+    w.reg.emplace<Name>(dst, dstNs + "/_retargeted");
+    w.reg.emplace<AnimationClip>(dst, std::move(out));
+    if (dropped)
+        std::fprintf(stderr, "3dsim: animation.retarget: dropped %d track(s), bone missing in src or dst\n", dropped);
+    luaPushEnt(L, dst);
+    return 1;
+}
+
 } // namespace
+
+void luaRegisterAnimationTable(lua_State* L, SceneScript* host) {
+    reg(L, host, "retarget", lRetarget);
+}
 
 void luaRegisterScene(lua_State* L, SceneScript* host) {
     reg(L, host, "set", lSet);
