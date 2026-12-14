@@ -26,6 +26,16 @@ vec3 faceDir(int face, vec2 uv) {
     return normalize(d);
 }
 
+uint hash3(uvec3 v) {
+    uint h = v.x * 1973u + v.y * 9277u + v.z * 26699u;
+    h = (h ^ (h >> 13u)) * 1274126177u;
+    return h ^ (h >> 16u);
+}
+
+// R2 (Roberts): stratified along the whole sequence, so a texel's sample set stays even as the count changes.
+// The offset is inside fract() - outside it u.y reaches 1.5 and sqrt(u.y) style terms leave the unit disc.
+vec2 r2(uint n) { return fract(vec2(n) * vec2(0.7548776662, 0.5698402610) + vec2(0.5)); }
+
 void main() {
     ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
     int face = int(gl_GlobalInvocationID.z);
@@ -37,16 +47,26 @@ void main() {
     vec3 T = normalize(cross(up, N));
     vec3 B = cross(N, T);
 
+    // Same reason as in env_prefilter: a fixed sample set shared by every texel turns finite-sample error into
+    // a pattern. Here it showed as bright blotches wherever a texel's grid happened to catch the sun.
+    uint seed = hash3(uvec3(uvec2(pos), uint(face)));
+    float ang = float(seed & 0xffffu) * (TWO_PI / 65536.0);
+    vec3 Tt = T * cos(ang) + B * sin(ang);
+    vec3 Bt = B * cos(ang) - T * sin(ang);
+
+    // Cosine-weighted hemisphere sampling, so the estimator is just mean * PI (the cosine is already in the
+    // density). The source is one prefiltered level up rather than mip 0: irradiance is a very wide kernel, so
+    // a source already blurred by ~14 degrees loses nothing measurable, while a sun that fits in one texel
+    // stops deciding the diffuse value of whichever texels happened to point at it.
     vec3 color = vec3(0.0);
-    const int SAMPLES = 1024;
-    const int GRID = 32;
+    const int SAMPLES = 512;
     for (int i = 0; i < SAMPLES; ++i) {
-        vec2 u = (vec2(float(uint(i) % GRID), float(uint(i) / GRID)) + vec2(0.5)) / float(GRID);
+        vec2 u = r2(uint(i));
         float phi = TWO_PI * u.x;
         float r = sqrt(u.y);
         vec3 local = normalize(vec3(cos(phi) * r, sin(phi) * r, sqrt(max(0.0, 1.0 - r * r))));
-        vec3 dir = T * local.x + B * local.y + N * local.z;
-        color += textureLod(env, dir, 0.0).rgb;
+        vec3 dir = Tt * local.x + Bt * local.y + N * local.z;
+        color += textureLod(env, dir, 1.0).rgb;
     }
     color = color * PI / float(SAMPLES);
     imageStore(outImage, ivec3(pos.x, pos.y, face), vec4(color, 1.0));

@@ -32,6 +32,18 @@ layout(binding = 12) uniform samplerCubeArray shadowCube;
 layout(binding = 14) uniform sampler2D emissiveTex;
 layout(binding = 16) uniform sampler2D texTransmission; // KHR transmission weight (G); white when absent
 layout(binding = 15) uniform sampler2D sceneColor; // the SSS-blurred scene (glass refraction; mips = roughness blur)
+layout(binding = 17) uniform sampler2DArray sunShadow; // one layer per cascade: linear depth along the sun direction
+layout(binding = 18) uniform Sun {
+    vec3 sunDir;             // direction the light travels
+    float sunOn;
+    vec3 sunColor;           // color * intensity
+    float sunAngularRadius;  // sun half-angle (radians)
+    mat4 sunViewProj[4];     // ortho view-proj per cascade
+    vec4 sunTexelWorld;      // world meters per shadow texel, per cascade
+    vec4 sunSplitFar;        // view-space far distance of each cascade slice
+    vec4 sunParams;          // normalBias, biasBase, searchScale, maxRadius
+    vec4 sunParams2;         // shadowTexels, cascadeBlend, pad, pad
+} sunU;
 layout(push_constant) uniform PassId { float passId; } passU; // 0 = opaque (alpha out = the ssssWeight side channel), 1 = transparent (alpha out = blend factor)
 
 const int MAX_LIGHTS = 8;
@@ -132,6 +144,75 @@ float pcssShadow(vec3 Ngeo, vec3 L, float dist, Light li, int idx) {
     float scale = ubo.shadowTexels / 256.0;
     float radius = clamp(penumbra, (1.0 + li.colorRadius.w * 3.0) * scale, li.biasParams.w * scale);
     return pcfShadow(Ngeo, L, dist, bias, radius, idx);
+}
+
+// Cascaded directional shadows: each cascade is an ortho slab fitted to a frustum slice, stored as
+// linear depth along the light direction in one layer of sunShadow. Depth is compared in world
+// units (never NDC), so bias is resolution-independent and the read matches shadow_sun.frag exactly.
+vec2 shadowRot(vec2 p) {
+    float a = fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453) * 6.2831853;
+    return vec2(cos(a), sin(a));
+}
+
+float sunCascadeShadow(int c, vec3 P, vec3 Ngeo, vec3 L) {
+    float texel = sunU.sunTexelWorld[c];  // world meters per texel in this cascade
+    float stex = 1.0 / sunU.sunParams2.x; // one texel in uv
+    vec4 cp = sunU.sunViewProj[c] * vec4(P, 1.0);
+    vec2 uv = cp.xy / max(abs(cp.w), 1e-4) * 0.5 + 0.5;
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
+        return 1.0; // outside this cascade's slab: nothing was rendered for it
+    // the normal offset moves the receiver's own reference depth toward the light: applied here and
+    // not to the caster, so a surface can never occlude itself, and only blockers deeper than the
+    // offset still cast
+    float NoL = max(dot(Ngeo, L), 0.0);
+    float refD = -dot(P, L) - NoL * sunU.sunParams.x;
+    float bias = sunU.sunParams.y + texel * (1.0 - NoL) * 0.5;
+    vec2 rot = shadowRot(P.xy + P.zz);
+    mat2 rb = mat2(rot.x, rot.y, -rot.y, rot.x);
+    // fixed-size PCSS pass 1: average the blockers under a small rotated kernel (rotation per
+    // fragment, so the kernel's structure never bands across the surface)
+    float sumD = 0.0;
+    int n = 0;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+            float d = texture(sunShadow, vec3(uv + rb * vec2(float(x), float(y)) * sunU.sunParams.z * stex, float(c))).r;
+            if (d < refD) {
+                sumD += d;
+                ++n;
+            }
+        }
+    if (n == 0)
+        return 1.0;
+    // pass 2: the penumbra widens with the blocker-receiver gap (contact hardening), then a
+    // rotated Poisson PCF over that radius
+    float penTex = clamp(sunU.sunAngularRadius * max(refD - sumD / float(n), 0.0) / max(texel, 1e-4), 1.0,
+                         sunU.sunParams.w);
+    float sum = 0.0;
+    for (int i = 0; i < 16; ++i)
+        sum += step(refD - bias, texture(sunShadow, vec3(uv + rb * POISSON[i] * penTex * stex, float(c))).r);
+    return sum / 16.0;
+}
+
+float sunShadowFactor(vec3 P, vec3 Ngeo, vec3 L) {
+    float vz = -(ubo.view * vec4(P, 1.0)).z;
+    int c = 3;
+    for (int i = 0; i < 4; ++i)
+        if (vz <= sunU.sunSplitFar[i]) {
+            c = i;
+            break;
+        }
+    float s = sunCascadeShadow(c, P, Ngeo, L);
+    // cross-fade into the next cascade before its near edge: without this the resolution change
+    // shows as a hard arc across the ground
+    float blend = sunU.sunParams2.y;
+    if (c < 3 && blend > 0.0) {
+        float f0 = c == 0 ? 0.0 : sunU.sunSplitFar[c - 1];
+        float band = max((sunU.sunSplitFar[c] - f0) * blend, 1e-4);
+        float t = clamp((vz - (sunU.sunSplitFar[c] - band)) / band, 0.0, 1.0);
+        if (t > 0.0)
+            s = mix(s, sunCascadeShadow(c + 1, P, Ngeo, L), t);
+    }
+    return s;
 }
 
 // the depth copy uses the engine's GL-convention depth (the perspective matrix maps
@@ -269,6 +350,23 @@ void main() {
         vec3 radiance = li.colorRadius.xyz * li.posIntensity.w / max(d2, 0.01);
         diffSum += radiance * NoL * diff * shadow;
         specSum += radiance * NoL * spec * shadow;
+    }
+
+    // the sun: a directional source with no distance falloff. Its disc feeds the same Karis
+    // lobe-widening the point lights use (a zero-width source shimmers on smooth surfaces), and
+    // one PCSS lookup drives both the diffuse and the specular term
+    if (sunU.sunOn > 0.5) {
+        vec3 Ls = normalize(-sunU.sunDir);
+        if (dot(Ngeo, Ls) > 0.0) {
+            float NoLs = max(dot(N, Ls), 1e-4);
+            vec3 Hs = normalize(V + Ls);
+            vec3 Fs = fSchlick(F0, max(dot(V, Hs), 0.0));
+            float aS = clamp(a + sunU.sunAngularRadius / 3.0, 0.0, 1.0);
+            vec3 specS = dGGX(max(dot(N, Hs), 0.0), aS) * vSmith(NoV, NoLs, a) * Fs * (a / aS) * (a / aS);
+            vec3 radS = sunU.sunColor * sunShadowFactor(vWorldPos, Ngeo, Ls);
+            diffSum += radS * NoLs * ((1.0 - Fs) * (1.0 - metal) * albSss / PI);
+            specSum += radS * NoLs * specS;
+        }
     }
 
     // glass: a refracted ray (manual Snell, ior from the material, deviation scaled by

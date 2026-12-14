@@ -1,0 +1,6 @@
+{
+    "name": "scatter keep-out rules",
+    "objects": [
+        { "name": "probe", "script": "scatter_check" }
+    ]
+}

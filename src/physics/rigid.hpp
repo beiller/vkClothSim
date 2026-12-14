@@ -22,6 +22,23 @@ struct RayHit {
     V3 pos{};
 };
 
+/// One body a swept convex touched, in the order the sweep met it. `normal` faces the moving shape (the surface
+/// normal to slide along), `depth` is > 0 only when the sweep started already overlapping that body.
+struct ShapeCastHit {
+    float fraction = 1.0f; // 0..1 along the swept offset
+    V3 pos{};              // world contact point on the obstacle
+    V3 normal{};           // unit surface normal, pointing back at the moving shape
+    float depth = 0.0f;
+    JPH::BodyID body;
+};
+
+/// One body a placed convex overlaps, with the push-out that would separate them.
+struct PenetrationHit {
+    float depth = 0.0f;
+    V3 dir{}; // unit vector to move our shape along to separate
+    JPH::BodyID body;
+};
+
 struct ColliderDesc {
     const JPH::Shape* shape = nullptr;
     Transform local{};
@@ -48,6 +65,16 @@ public:
     void interpolateInto(entt::registry& reg, float alpha) const;
     RayHit raycast(const V3& origin, const V3& dir, float maxDist,
                    const std::vector<entt::entity>& excludes = {}, int layer = -1) const;
+    // Sweeps the convex of `shapeEnt` (unrotated: its local axes stay world-aligned) from `from` along `dir` * `dist`
+    // and returns every solid body it touched, nearest first. Sensors are skipped, as for raycast. Not const: it
+    // builds and caches the Jolt shape of `shapeEnt` on first use.
+    std::vector<ShapeCastHit> shapeCast(const entt::registry& reg, entt::entity shapeEnt, const V3& from,
+                                        const V3& dir, float dist, const std::vector<entt::entity>& excludes = {},
+                                        int layer = -1);
+    // Every solid body the convex of `shapeEnt` overlaps when placed at `pos` (unrotated), deepest first. This is the
+    // only query that still answers once a shape is inside geometry, where every cast reports fraction 0.
+    std::vector<PenetrationHit> penetrate(const entt::registry& reg, entt::entity shapeEnt, const V3& pos,
+                                          const std::vector<entt::entity>& excludes = {}, int layer = -1);
     entt::entity entityFor(JPH::BodyID id) const;
     const JPH::Shape* shape(const entt::registry& reg, entt::entity e);
     void watch(entt::registry& reg);

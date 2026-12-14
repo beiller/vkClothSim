@@ -1,0 +1,6 @@
+{
+    "name": "shape_cast / penetration query check",
+    "objects": [
+        { "name": "probe", "script": "shape_cast" }
+    ]
+}

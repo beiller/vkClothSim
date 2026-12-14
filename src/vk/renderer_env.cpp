@@ -79,7 +79,7 @@ void Renderer::buildEnvironment(VkApp& app, entt::entity envEnt, entt::entity eq
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT},
         {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT},
     };
-    makeComputePass(env_cube_spv, env_cube_spv_len / 4, cubeBinds, 4, m_pcCube);
+    makeComputePass(env_cube_spv, env_cube_spv_len / 4, cubeBinds, 8, m_pcCube);
     makeComputePass(env_prefilter_spv, env_prefilter_spv_len / 4, cubeBinds, 8, m_pcPref, 5);
     makeComputePass(env_irradiance_spv, env_irradiance_spv_len / 4, cubeBinds, 4, m_pcIrr);
 
@@ -124,10 +124,15 @@ void Renderer::buildEnvironment(VkApp& app, entt::entity envEnt, entt::entity eq
 
     const uint32_t groups = (cubeSize + 7) / 8;
     const int pcSize = (int)cubeSize;
+    // the equirect's half-float overflow cap, computed when the texture was uploaded
+    const struct {
+        int32_t size;
+        float cap;
+    } cubePc{(int32_t)cubeSize, eq.lumCap};
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pcCube.pipe);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_pcCube.pl, 0, 1, &m_pcCube.set, 0, nullptr);
-    vkCmdPushConstants(cmd, m_pcCube.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &pcSize);
+    vkCmdPushConstants(cmd, m_pcCube.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, 8, &cubePc);
     vkCmdDispatch(cmd, groups, groups, 6);
     vkImgBarrier(cmd, m_envPre.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
                  VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, mips,

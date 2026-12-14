@@ -481,14 +481,14 @@ inline void vkMakeCubeImage(VkDevice dev, VkPhysicalDevice pdev, uint32_t size, 
 }
 
 inline void vkMakeDepthCubeImage(VkDevice dev, VkPhysicalDevice pdev, uint32_t size, VkImage& img,
-                                 VkDeviceMemory& mem) {
+                                 VkDeviceMemory& mem, uint32_t layers = 6) {
     VkImageCreateInfo ici{};
     ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     ici.imageType = VK_IMAGE_TYPE_2D;
     ici.format = VK_FORMAT_D32_SFLOAT;
     ici.extent = {size, size, 1};
     ici.mipLevels = 1;
-    ici.arrayLayers = 6;
+    ici.arrayLayers = layers;
     ici.samples = VK_SAMPLE_COUNT_1_BIT;
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
     ici.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;

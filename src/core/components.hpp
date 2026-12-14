@@ -194,6 +194,20 @@ struct PointLight {
     float shadowMaxRadius = 16.0f;
 };
 
+struct SunLight {
+    V3 dir{0.42f, -0.82f, 0.38f}; // direction the light travels (world space); the sun sits at -dir
+    V3 color{1.0f, 0.96f, 0.9f};
+    float intensity = 3.5f;
+    float on = 1.0f;
+    float angularRadius = 0.009f; // sun half-angle (radians): penumbra softness + specular widening
+    float shadowRange = 60.0f;    // world distance from the camera covered by the cascade chain
+    float cascadeBlend = 0.15f;   // fraction of each cascade's range cross-faded into the next
+    float shadowNormalBias = 0.12f;
+    float shadowBiasBase = 0.02f;
+    float shadowSearchScale = 2.0f;
+    float shadowMaxRadius = 16.0f;
+};
+
 struct SettingsRoot {};
 
 struct RenderSettings {
@@ -415,6 +429,10 @@ struct UIButton {
     std::string label;
     std::string target_url;
     std::string icon; // asset-relative PNG (transparent ok); empty = label-only button
+    float w = 0.0f, h = 0.0f; // explicit size in px (0 = fit content), so a toolbar row stays uniform
+    bool enabled = true;      // false: greyed and inert (an empty inventory slot still shows its place)
+    bool selected = false;    // accent outline: the active cell of a row (equipped weapon, open tab)
+    std::string badge;        // short text in the cell's lower-right corner (a count); empty = nothing drawn
     bool pressed = false;
 };
 
@@ -423,8 +441,20 @@ struct UISection {
     bool collapsible = false;
 };
 
+/// a bare glyph in the layout flow (a heart beside a number): no button, no interaction
+struct UIImage {
+    std::string src;     // asset-relative PNG (transparent ok)
+    float w = 0.0f, h = 0.0f; // px; 0 = native (w follows the aspect when only h is given)
+};
+
 struct UITab {
     std::string label;
+};
+
+// layout-only marker: puts the next sibling widget on the same row (toolbars, item grids). ImGui is
+// immediate-mode and stacks vertically by default, so this is the one primitive that unlocks rows.
+struct UISame {
+    float gap = 0.0f; // extra horizontal gap in px; 0 = ImGui's default item spacing
 };
 
 struct TypeDesc;

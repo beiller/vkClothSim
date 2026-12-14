@@ -35,6 +35,12 @@ for spec in \
     "vr_grab_check|40" \
     "tcap_check|120" \
     "gltf_table_check|300" \
+    "collider_check|20" \
+    "stuck_check|2600" \
+    "sensor_ray|20" \
+    "sensor_probe|400" \
+    "shape_cast|20" \
+    "scatter_check|10" \
     "transmission_check|5" \
     "anim_raw|80" \
     "anim_gltf|80" \

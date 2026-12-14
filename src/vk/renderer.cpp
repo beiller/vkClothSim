@@ -14,6 +14,7 @@
 #include "util.hpp"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -67,6 +68,8 @@ std::vector<VkDescriptorSetLayoutBinding> meshBinds() {
         {13, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
         {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
         {15, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
+        {17, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT}, // cascaded sun shadow
+        {18, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},         // sun params + cascades
     };
 }
 
@@ -135,6 +138,7 @@ void Renderer::init(VkApp& app, int nInstances, const Mat4& viewProj) {
     m_noClearRp = makeSimpleRenderPass(m_dev, nca);
     rebuildTonemapSet(app);
     initShadow(app);
+    initSunShadow();
 }
 
 
@@ -266,10 +270,15 @@ int Renderer::allocInstance(int geom) {
     WriteDescs sw;
     for (int s = 0; s < kRing; ++s) {
         const VkDescriptorBufferInfo lb{m_lightsUbuf[s], 0, sizeof(LightsUbo)};
+        const VkDescriptorBufferInfo sb{m_sunUbuf[s], 0, sizeof(SunUbo)};
         sw.image(inst.set[s], 12, m_shadowInfo);
         sw.image(inst.setTrans[s], 12, m_shadowInfo);
         sw.buffer(inst.set[s], 13, lb);
         sw.buffer(inst.setTrans[s], 13, lb);
+        sw.image(inst.set[s], 17, m_sunShadowInfo);
+        sw.image(inst.setTrans[s], 17, m_sunShadowInfo);
+        sw.buffer(inst.set[s], 18, sb);
+        sw.buffer(inst.setTrans[s], 18, sb);
     }
     sw.update(m_dev);
     if (m_envReady) {
@@ -282,7 +291,7 @@ int Renderer::allocInstance(int geom) {
     return id;
 }
 
-void Renderer::addGpuTexture(entt::entity e, const void* data, uint32_t w, uint32_t h, TexelFormat fmt) {
+void Renderer::addGpuTexture(entt::entity e, const void* data, uint32_t w, uint32_t h, TexelFormat fmt, float lumCap) {
     const VkFormat vf = fmt == TexelFormat::RGB32F ? VK_FORMAT_R32G32B32A32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
     const size_t bpt = fmt == TexelFormat::RGB32F ? 16 : 4;
     GpuTexture t;
@@ -290,6 +299,7 @@ void Renderer::addGpuTexture(entt::entity e, const void* data, uint32_t w, uint3
                       t.view);
     t.w = w;
     t.h = h;
+    t.lumCap = lumCap;
     m_texs.push_back(t);
     m_entTex[e] = (int)m_texs.size() - 1;
 }
@@ -316,6 +326,23 @@ void repackRgb32f(std::vector<uint8_t>& d) {
     }
     d = std::move(rgba);
 }
+
+// The IBL cube is half float, which tops out at 65504: a texel above that arrives as +inf, and one inf texel
+// turns every prefilter mip whose sampling cone reaches it to inf too - the glittering fireflies on rocks and
+// skin. So clamp only what does not fit, and nothing else. An earlier version capped at a percentile of the
+// luminance (p99.99 x 4); measured on Golden Gate Hills that pivot is 19.6 - ordinary sky, because its sun is
+// 16 texels out of two million - so it clamped a 97371 sun down to 78 and quietly deleted the highlight from
+// every reflection in the scene. Returns 0 when nothing needs clamping, which is what tells env_cube.comp to
+// skip the min() entirely.
+float hdrLumCap(const std::vector<float>& rgb) {
+    float hi = 0.0f;
+    for (size_t i = 0; i + 2 < rgb.size(); i += 3) {
+        const float m = std::max({rgb[i], rgb[i + 1], rgb[i + 2]});
+        if (std::isfinite(m) && m > hi)
+            hi = m; // a source map carrying inf or NaN must not make the cap itself one
+    }
+    return hi > 60000.0f ? 60000.0f : 0.0f;
+}
 }
 
 entt::entity Renderer::uploadTexture(entt::registry& reg, entt::entity texEnt) {
@@ -325,6 +352,7 @@ entt::entity Renderer::uploadTexture(entt::registry& reg, entt::entity texEnt) {
     std::vector<uint8_t> data = t->data;
     auto fmt = t->fmt;
     uint32_t w = t->w, h = t->h;
+    float lumCap = 0.0f;
     const bool srgb = t->space == "srgb";
     const bool isHdr = fmt == TexelFormat::RGB32F ||
                       (t->path.size() > 4 && std::strcmp(t->path.c_str() + t->path.size() - 4, ".exr") == 0);
@@ -339,6 +367,7 @@ entt::entity Renderer::uploadTexture(entt::registry& reg, entt::entity texEnt) {
                 w = hd.w;
                 h = hd.h;
                 fmt = TexelFormat::RGB32F;
+                lumCap = hdrLumCap(hd.rgb);
                 ok = true;
             }
         } else {
@@ -372,7 +401,7 @@ entt::entity Renderer::uploadTexture(entt::registry& reg, entt::entity texEnt) {
     const entt::entity ge = reg.create();
     reg.emplace<GPUTexture>(ge, GPUTexture{w, h, fmt});
     reg.emplace<Parent>(ge, texEnt);
-    addGpuTexture(ge, data.data(), w, h, fmt);
+    addGpuTexture(ge, data.data(), w, h, fmt, lumCap);
     return ge;
 }
 
@@ -1169,6 +1198,7 @@ void Renderer::draw(VkCommandBuffer cmd, VkApp& app, uint32_t fb, entt::registry
     const auto tSh = msBetween(tUi, std::chrono::steady_clock::now());
     const auto tScene = std::chrono::steady_clock::now();
     renderShadowCubes(cmd, reg);
+    renderSunCascades(cmd, reg);
     const auto tShadow = msBetween(tScene, std::chrono::steady_clock::now());
     renderSceneBuffers(cmd, app, rs.bgColor, m_camView);
     const auto tTon = std::chrono::steady_clock::now();
@@ -1456,6 +1486,7 @@ void Renderer::drawVr(VkCommandBuffer cmd, VkApp& app, uint32_t fb, entt::regist
     const VkExtent2D ext = app.extent();
     ensureSceneSamplers(app);
     renderShadowCubes(cmd, reg);
+    renderSunCascades(cmd, reg);
     ensureNoClearFbs(app);
     for (auto e : reg.view<UICanvas>())
         uiRender(e, cmd);

@@ -75,16 +75,19 @@ bool readCompFields(lua_State* L, int idx, CompFields& out, std::string& err, co
         if (lua_isboolean(L, -1)) {
             f.v[0] = lua_toboolean(L, -1) ? 1.0f : 0.0f;
             f.n = 1;
-        } else if (lua_isnumber(L, -1)) {
+        } else if (lua_type(L, -1) == LUA_TSTRING) {
+            // the type is what separates number from string here: lua_isnumber() answers true for numeric
+            // strings (a label of "0" is text, not a count) and lua_isstring() answers true for numbers, so
+            // either helper alone misclassifies half the cases
+            f.isStr = true;
+            f.str = lua_tostring(L, -1);
+        } else if (lua_type(L, -1) == LUA_TNUMBER) {
             f.v[0] = (float)lua_tonumber(L, -1);
             f.n = 1;
             if (lua_isinteger(L, -1)) {
                 f.hasEnt = true;
                 f.ent = luaReadEnt(L, -1);
             }
-        } else if (lua_isstring(L, -1)) {
-            f.isStr = true;
-            f.str = lua_tostring(L, -1);
         } else if (lua_istable(L, -1)) {
             const int t = lua_absindex(L, -1);
             bool anyNum = false;
@@ -94,10 +97,10 @@ bool readCompFields(lua_State* L, int idx, CompFields& out, std::string& err, co
                     lua_pop(L, 1);
                     break;
                 }
-                if (lua_isnumber(L, -1)) {
+                if (lua_type(L, -1) == LUA_TNUMBER) {
                     f.arr.emplace_back((float)lua_tonumber(L, -1));
                     anyNum = true;
-                } else if (lua_isstring(L, -1)) {
+                } else if (lua_type(L, -1) == LUA_TSTRING) {
                     f.strArr.emplace_back(lua_tostring(L, -1));
                 } else {
                     lua_pop(L, 1);
@@ -524,16 +527,18 @@ static int compViewNewIndex(lua_State* L) {
     if (lua_isboolean(L, 3)) {
         f.v[0] = lua_toboolean(L, 3) ? 1.0f : 0.0f;
         f.n = 1;
-    } else if (lua_isnumber(L, 3)) {
+    } else if (lua_type(L, 3) == LUA_TSTRING) {
+        // type-based tests only, as in readCompFields: lua_isstring() is true for numbers and
+        // lua_isnumber() is true for numeric strings, so a count label of "3" needs the real type
+        f.isStr = true;
+        f.str = lua_tostring(L, 3);
+    } else if (lua_type(L, 3) == LUA_TNUMBER) {
         f.v[0] = (float)lua_tonumber(L, 3);
         f.n = 1;
         if (lua_isinteger(L, 3)) {
             f.hasEnt = true;
             f.ent = luaReadEnt(L, 3);
         }
-    } else if (lua_isstring(L, 3)) {
-        f.isStr = true;
-        f.str = lua_tostring(L, 3);
     } else if (lua_istable(L, 3)) {
         const int t = lua_absindex(L, 3);
         bool anyNum = false;
@@ -543,10 +548,10 @@ static int compViewNewIndex(lua_State* L) {
                 lua_pop(L, 1);
                 break;
             }
-            if (lua_isnumber(L, -1)) {
+            if (lua_type(L, -1) == LUA_TNUMBER) {
                 f.arr.emplace_back((float)lua_tonumber(L, -1));
                 anyNum = true;
-            } else if (lua_isstring(L, -1)) {
+            } else if (lua_type(L, -1) == LUA_TSTRING) {
                 f.strArr.emplace_back(lua_tostring(L, -1));
             } else {
                 lua_pop(L, 2);

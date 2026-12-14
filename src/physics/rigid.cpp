@@ -1,10 +1,15 @@
 #include "physics/rigid.hpp"
 
 #include <Jolt/Core/Factory.h>
+#include <Jolt/Physics/Body/Body.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
+#include <Jolt/Physics/Body/BodyFilter.h>
 #include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Collision/CastResult.h>
+#include <Jolt/Physics/Collision/CollideShape.h>
+#include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/RayCast.h>
+#include <Jolt/Physics/Collision/ShapeCast.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 #include <Jolt/Physics/Collision/Shape/CapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
@@ -25,6 +30,30 @@
 namespace {
 
 constexpr float kMaxKinematicVel = 15.0f;
+
+/// Ray-query filter: the caller's excluded bodies, plus every sensor. Jolt only consults mIsSensor in the
+/// contact path (NarrowPhaseQuery knows nothing about it), so an unfiltered trace stops on a trigger volume
+/// as if it were a wall - and a character's attack hitbox is exactly that kind of volume. A sensor is an
+/// overlap region, not geometry: traces must pass through it.
+class SolidBodiesOnly : public JPH::BodyFilter {
+public:
+    explicit SolidBodiesOnly(const JPH::IgnoreMultipleBodiesFilter& ignore) : mIgnore(ignore) {}
+
+    bool ShouldCollide(const JPH::BodyID& inId) const override { return mIgnore.ShouldCollide(inId); }
+    // Called after the body is locked, which is where IsSensor is readable without another lock.
+    bool ShouldCollideLocked(const JPH::Body& inBody) const override { return !inBody.IsSensor(); }
+
+private:
+    const JPH::IgnoreMultipleBodiesFilter& mIgnore;
+};
+
+/// Marks the bodies behind `excludes` so a query skips them. Entities with no live body are simply not there.
+void skipEntities(const std::unordered_map<entt::entity, JPH::BodyID>& bodies,
+                  const std::vector<entt::entity>& excludes, JPH::IgnoreMultipleBodiesFilter& filter) {
+    for (const entt::entity x : excludes)
+        if (const auto it = bodies.find(x); it != bodies.end())
+            filter.IgnoreBody(it->second);
+}
 
 JPH::Quat jQuat(Quat q) {
     const float l = glm::length(q);
@@ -881,16 +910,89 @@ RayHit RigidScene::raycast(const V3& origin, const V3& dir, float maxDist,
     JPH::RRayCast ray(JPH::RVec3(origin.x, origin.y, origin.z), JPH::Vec3(dir.x, dir.y, dir.z) * maxDist);
     JPH::RayCastResult hit;
     JPH::IgnoreMultipleBodiesFilter filter;
-    for (const entt::entity x : excludes)
-        if (const auto it = m_body.find(x); it != m_body.end())
-            filter.IgnoreBody(it->second);
+    skipEntities(m_body, excludes, filter);
     LayerFilter lf(layer < 0 ? -1 : clampLayer(layer)); // -1 = all layers
-    if (!m_phys->GetNarrowPhaseQuery().CastRay(ray, hit, {}, lf, filter))
+    const SolidBodiesOnly solid(filter);
+    if (!m_phys->GetNarrowPhaseQuery().CastRay(ray, hit, {}, lf, solid))
         return out;
     const JPH::Vec3 hp = ray.GetPointOnRay(hit.mFraction);
     out.hit = true;
     out.body = hit.mBodyID;
     out.pos = {hp.GetX(), hp.GetY(), hp.GetZ()};
+    return out;
+}
+
+std::vector<ShapeCastHit> RigidScene::shapeCast(const entt::registry& reg, entt::entity shapeEnt, const V3& from,
+                                                const V3& dir, float dist,
+                                                const std::vector<entt::entity>& excludes, int layer) {
+    std::vector<ShapeCastHit> out;
+    const JPH::Shape* shp = shape(reg, shapeEnt);
+    if (!shp || dist <= 0.0f)
+        return out;
+    // Base offset = the start pose: Jolt reports contact points relative to it, and floats stay precise near home.
+    const JPH::RVec3 base(from.x, from.y, from.z);
+    const JPH::RShapeCast sweep = JPH::RShapeCast::sFromWorldTransform(
+        shp, JPH::Vec3::sReplicate(1.0f), JPH::RMat44::sTranslation(base), JPH::Vec3(dir.x, dir.y, dir.z) * dist);
+    JPH::ShapeCastSettings settings;
+    // Starting inside a convex and moving out of it is not a block - that overlap is penetrate()'s job to report.
+    settings.mBackFaceModeConvex = JPH::EBackFaceMode::IgnoreBackFaces;
+    JPH::IgnoreMultipleBodiesFilter filter;
+    skipEntities(m_body, excludes, filter);
+    LayerFilter lf(layer < 0 ? -1 : clampLayer(layer));
+    const SolidBodiesOnly solid(filter);
+    // Every hit, not just the closest: a capsule resting on the floor reports the floor at fraction 0, and the wall
+    // it is walking into at some fraction > 0. The caller picks which normals count as walls.
+    JPH::AllHitCollisionCollector<JPH::CastShapeCollector> col;
+    m_phys->GetNarrowPhaseQuery().CastShape(sweep, settings, base, col, {}, lf, solid);
+    out.reserve(col.mHits.size());
+    for (const JPH::ShapeCastResult& h : col.mHits) {
+        ShapeCastHit o;
+        o.fraction = std::max(0.0f, h.mFraction);
+        const JPH::Vec3 p = base + h.mContactPointOn2;
+        o.pos = {p.GetX(), p.GetY(), p.GetZ()};
+        // mPenetrationAxis points from our shape into the obstacle; flipped, it is the surface normal facing us.
+        const JPH::Vec3 n = -h.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+        o.normal = {n.GetX(), n.GetY(), n.GetZ()};
+        o.depth = h.mPenetrationDepth;
+        o.body = h.mBodyID2;
+        out.push_back(o);
+    }
+    std::stable_sort(out.begin(), out.end(), [](const ShapeCastHit& a, const ShapeCastHit& b) {
+        if (a.fraction != b.fraction)
+            return a.fraction < b.fraction;
+        return a.depth > b.depth; // already touching several things: the deepest one is what stops us
+    });
+    return out;
+}
+
+std::vector<PenetrationHit> RigidScene::penetrate(const entt::registry& reg, entt::entity shapeEnt, const V3& pos,
+                                                  const std::vector<entt::entity>& excludes, int layer) {
+    std::vector<PenetrationHit> out;
+    const JPH::Shape* shp = shape(reg, shapeEnt);
+    if (!shp)
+        return out;
+    const JPH::RVec3 base(pos.x, pos.y, pos.z);
+    const JPH::RMat44 com = JPH::RMat44::sTranslation(base).PreTranslated(shp->GetCenterOfMass());
+    JPH::CollideShapeSettings settings; // mMaxSeparationDistance = 0: real overlaps only, no near misses
+    JPH::IgnoreMultipleBodiesFilter filter;
+    skipEntities(m_body, excludes, filter);
+    LayerFilter lf(layer < 0 ? -1 : clampLayer(layer));
+    const SolidBodiesOnly solid(filter);
+    JPH::AllHitCollisionCollector<JPH::CollideShapeCollector> col;
+    m_phys->GetNarrowPhaseQuery().CollideShape(shp, JPH::Vec3::sReplicate(1.0f), com, settings, base, col, {}, lf, solid);
+    out.reserve(col.mHits.size());
+    for (const JPH::CollideShapeResult& h : col.mHits) {
+        if (h.mPenetrationDepth <= 0.0f)
+            continue;
+        PenetrationHit o;
+        o.depth = h.mPenetrationDepth;
+        const JPH::Vec3 n = -h.mPenetrationAxis.NormalizedOr(JPH::Vec3::sZero());
+        o.dir = {n.GetX(), n.GetY(), n.GetZ()};
+        o.body = h.mBodyID2;
+        out.push_back(o);
+    }
+    std::stable_sort(out.begin(), out.end(),
+                     [](const PenetrationHit& a, const PenetrationHit& b) { return a.depth > b.depth; });
     return out;
 }
 

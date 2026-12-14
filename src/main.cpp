@@ -92,6 +92,10 @@ int main(int argc, char** argv) {
             headless = true;
         else if (std::strcmp(argv[i], "--frames") == 0)
             maxFrames = std::atoi(argv[++i]);
+        else if (std::strcmp(argv[i], "--size") == 0) { // windowed size, for checking layout/anchoring at other aspects
+            winW = std::atoi(argv[++i]);
+            winH = std::atoi(argv[++i]);
+        }
         else if (std::strcmp(argv[i], "--shot") == 0) {
             shotFrame = std::atoi(argv[++i]);
             // path must directly follow N: never swallow a following flag token

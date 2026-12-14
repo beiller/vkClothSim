@@ -77,3 +77,20 @@ struct LightsUbo {
     LightGPU lights[kMaxLights];
 };
 static_assert(sizeof(LightsUbo) == 16 + kMaxLights * 64, "LightsUbo must match the shader std430 layout");
+
+inline constexpr int kSunCascades = 4;
+
+// std140: the mat4 array is 4 x 64 bytes and every vec4 slot maps to a float[4] here (a scalar
+// array would stride by 16 in std140, so the packed groups below are deliberate)
+struct SunUbo {
+    float dir[3];                    // 0   direction the light travels (normalized)
+    float on;                        // 12
+    float color[3];                  // 16  color * intensity
+    float angularRadius;             // 28  sun half-angle (radians)
+    float viewProj[kSunCascades][16]; // 32 ortho view-proj per cascade
+    float texelWorld[kSunCascades];  // 288 world meters per shadow texel, per cascade
+    float splitFar[kSunCascades];    // 304 view-space far distance of each cascade slice
+    float params[4];                 // 320 normalBias, biasBase, searchScale, maxRadius
+    float params2[4];                // 336 shadowTexels, cascadeBlend, pad, pad
+};
+static_assert(sizeof(SunUbo) == 352, "SunUbo must match the shader std140 layout");

@@ -286,6 +286,95 @@ function box(p)
     return { pos = pos, nrm = nrm, uv = uv, idx = idx }
 end
 
+-- Closed prism from a polygon profile in the xz plane, extruded along +Y and centred on the origin;
+-- p = { profile = {{x,z},...}, height = h }. Shared vertices, no nrm/uv: convex decomposition derives
+-- adjacency from the index buffer, so duplicated flat-shade verts would read as non-manifold and be rejected.
+-- Winding is corrected from the profile's signed area, so either direction gives outward normals.
+function extrude(p)
+    local prof, h = p.profile, p.height or 1.0
+    local n = #prof
+    assert(n >= 3, "extrude: profile needs at least 3 points")
+    local area, cx, cz = 0, 0, 0
+    for i = 1, n do
+        local a, b = prof[i], prof[i % n + 1]
+        area = area + (a[1] * b[2] - b[1] * a[2])
+        cx, cz = cx + a[1] / n, cz + a[2] / n
+    end
+    if area < 0 then -- negative signed area = clockwise profile; reverse it so normals point out
+        local rev = {}
+        for i = n, 1, -1 do
+            rev[#rev + 1] = prof[i]
+        end
+        prof = rev
+    end
+    local pos = {}
+    local function put(x, y, z) -- separate statements: a multi-assign would evaluate #pos once and overwrite
+        pos[#pos + 1] = x
+        pos[#pos + 1] = y
+        pos[#pos + 1] = z
+    end
+    for _, q in ipairs(prof) do
+        put(q[1] - cx, -h / 2, q[2] - cz)
+    end
+    for _, q in ipairs(prof) do
+        put(q[1] - cx, h / 2, q[2] - cz)
+    end
+    local tris = {}
+    local function tri(a, b, c)
+        tris[#tris + 1] = { a, b, c }
+    end
+    local function bot(i) return i - 1 end
+    local function top(i) return n + i - 1 end
+    for i = 2, n - 1 do -- bottom cap: profile order yields the outward -Y normal
+        tri(bot(1), bot(i), bot(i + 1))
+    end
+    for i = 2, n - 1 do -- top cap: reversed, so its normal points +Y
+        tri(top(1), top(i + 1), top(i))
+    end
+    for i = 1, n do
+        local j = i % n + 1
+        tri(bot(i), top(j), bot(j))
+        tri(bot(i), top(i), top(j))
+    end
+
+    if not p.flat then
+        local idx = {}
+        for _, t in ipairs(tris) do
+            idx[#idx + 1] = t[1]
+            idx[#idx + 1] = t[2]
+            idx[#idx + 1] = t[3]
+        end
+        return { pos = pos, idx = idx }
+    end
+
+    -- flat shading: one vertex per corner carrying its face normal (shared verts would average across the
+    -- 90-degree edges). Only for rendering -- the duplicated verts break the adjacency decomposition needs
+    local fpos, fnrm, fidx = {}, {}, {}
+    for i, t in ipairs(tris) do
+        local ax, ay, az = pos[3 * t[1] + 1], pos[3 * t[1] + 2], pos[3 * t[1] + 3]
+        local bx, by, bz = pos[3 * t[2] + 1], pos[3 * t[2] + 2], pos[3 * t[2] + 3]
+        local cx2, cy2, cz2 = pos[3 * t[3] + 1], pos[3 * t[3] + 2], pos[3 * t[3] + 3]
+        local ux, uy, uz = bx - ax, by - ay, bz - az
+        local vx, vy, vz = cx2 - ax, cy2 - ay, cz2 - az
+        local nx, ny, nz = uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx
+        local l = math.sqrt(nx * nx + ny * ny + nz * nz)
+        if l > 0 then
+            nx, ny, nz = nx / l, ny / l, nz / l
+        end
+        for _, v in ipairs({ { ax, ay, az }, { bx, by, bz }, { cx2, cy2, cz2 } }) do
+            fpos[#fpos + 1] = v[1]
+            fpos[#fpos + 1] = v[2]
+            fpos[#fpos + 1] = v[3]
+            fnrm[#fnrm + 1] = nx
+            fnrm[#fnrm + 1] = ny
+            fnrm[#fnrm + 1] = nz
+        end
+        local base = (i - 1) * 3
+        fidx[base + 1], fidx[base + 2], fidx[base + 3] = base, base + 1, base + 2
+    end
+    return { pos = fpos, nrm = fnrm, idx = fidx }
+end
+
 -- cw x ch vertex grid in the xz plane at the origin, spanning +/- span/2
 function plane(p)
     local cw, ch = p.cw, p.ch

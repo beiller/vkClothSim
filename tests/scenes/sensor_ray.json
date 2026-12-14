@@ -1,0 +1,6 @@
+{
+    "name": "character stuck-movement check",
+    "objects": [
+        { "name": "probe", "script": "sensor_ray" }
+    ]
+}

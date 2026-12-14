@@ -57,7 +57,9 @@ Do not edit by hand; re-run the generator after API changes. Every function must
   - [`graphics.render_texture(w: int, h: int, name?: string) -> entity`](#graphicsrendertexturew-int-h-int-name-string---entity)
 - [physics](#physics)
   - [`physics.fit_capsule(pos: number[], nrm?: number[], opts?: table) -> table, err`](#physicsfitcapsulepos-number-nrm-number-opts-table---table-err)
-  - [`physics.raycast(vec3, vec3, number, table?, int) -> none`](#physicsraycastvec3-vec3-number-table-int---none)
+  - [`physics.raycast(origin: vec3, dir: vec3, maxDist: number, excludes?: table, layer?: int) -> table|nil`](#physicsraycastorigin-vec3-dir-vec3-maxdist-number-excludes-table-layer-int---tablenil)
+  - [`physics.shape_cast(shape: entity, from: vec3, dir: vec3, dist: number, excludes?: table, layer?: int) -> table|nil`](#physicsshapecastshape-entity-from-vec3-dir-vec3-dist-number-excludes-table-layer-int---tablenil)
+  - [`physics.penetration(shape: entity, pos: vec3, excludes?: table, layer?: int) -> table|nil`](#physicspenetrationshape-entity-pos-vec3-excludes-table-layer-int---tablenil)
   - [`physics.raycast_screen(mx: number, my: number, maxDist: number, excludes?: table, cam?: entity, layer?: int) -> table|nil`](#physicsraycastscreenmx-number-my-number-maxdist-number-excludes-table-cam-entity-layer-int---tablenil)
   - [`physics.screen_ray(mx, my, cam?) -> {origin, dir}|nil`](#physicsscreenraymx-my-cam---origin-dirnil)
   - [`physics.convex_decompose(mesh: entity|table, maxHulls?: number, maxVertsPerHull?: number, threshold?: number) -> table`](#physicsconvexdecomposemesh-entitytable-maxhulls-number-maxvertsperhull-number-threshold-number---table)
@@ -71,8 +73,10 @@ Do not edit by hand; re-run the generator after API changes. Every function must
 - [ui](#ui)
   - [`ui.seq() -> number`](#uiseq---number)
   - [`ui.fire_button(url: string)`](#uifirebuttonurl-string)
+  - [`ui.theme(o [, canvas])`](#uithemeo--canvas)
 - [engine](#engine)
   - [`engine.performance_metrics() -> string`](#engineperformancemetrics---string)
+  - [`engine.viewport() -> {w,h}`](#engineviewport---wh)
 - [input](#input)
   - [`input.key_down(kb: entity, code: number) -> bool`](#inputkeydownkb-entity-code-number---bool)
   - [`input.mouse_grabbed([b]) -> bool`](#inputmousegrabbedb---bool)
@@ -81,13 +85,16 @@ Do not edit by hand; re-run the generator after API changes. Every function must
   - [Bind](#bind)
   - [AnimationClip](#animationclip)
   - [AnimationPlayer](#animationplayer)
+  - [Name](#name)
   - [UIWidget](#uiwidget)
   - [UIButton](#uibutton)
   - [UICanvas](#uicanvas)
   - [GPUTexture](#gputexture)
   - [UIWindow](#uiwindow)
   - [UITab](#uitab)
+  - [UISame](#uisame)
   - [UIText](#uitext)
+  - [UIImage](#uiimage)
   - [UISection](#uisection)
   - [UISliderF](#uisliderf)
   - [UISliderI](#uislideri)
@@ -100,6 +107,7 @@ Do not edit by hand; re-run the generator after API changes. Every function must
   - [Camera](#camera)
   - [Environment](#environment)
   - [PointLight](#pointlight)
+  - [SunLight](#sunlight)
   - [SoftBodyData](#softbodydata)
   - [RigidBody](#rigidbody)
   - [KinematicBody](#kinematicbody)
@@ -371,9 +379,32 @@ if not fit then error(err) end
 for _, p in ipairs(fit.parts) do print(p.length, p.rms_error) end
 ```
 
-### `physics.raycast(vec3, vec3, number, table?, int) -> none`
+### `physics.raycast(origin: vec3, dir: vec3, maxDist: number, excludes?: table, layer?: int) -> table|nil`
 
-_no description_
+rigid-body raycast against the Jolt world. Returns {hit = true, pos = {x,y,z}, dist = number, entity = entity} (entity omitted when the hit body has no owning entity), or nil when nothing is hit within maxDist. `excludes` is an array of entities whose colliders are skipped; `layer` restricts the cast to bodies on that collision layer (default: all layers, including kLayerOff = 7). Sensor volumes (KinematicBody.sensor) are never hit: they are overlap regions for trigger events, not geometry.
+
+```lua
+local h = physics.raycast({0, 5, 0}, {0, -1, 0}, 10)
+if h then print("floor at", h.pos[2]) end
+```
+
+### `physics.shape_cast(shape: entity, from: vec3, dir: vec3, dist: number, excludes?: table, layer?: int) -> table|nil`
+
+sweeps a convex shape through the world and returns every solid body it touched, nearest first: {{fraction = f, pos = {x,y,z}, normal = {x,y,z}, depth = n, entity = e}, ...}. `shape` is a shape entity (CapsuleShape, BoxShape, ...) swept unrotated - its local axes stay world-aligned - and `from` is its centre. This is the query to drive locomotion with: it uses the shape's real radius, gives the surface normal to slide along, and reports fraction 0 for something already touching. Floor contacts arrive at fraction 0 like any other hit, so filter on `normal` when you only want walls. Sensors are never hit (see physics.raycast). nil if nothing is touched.
+
+```lua
+local hits = physics.shape_cast(capsule, {0, 1, 0}, {1, 0, 0}, 0.5)
+if hits and hits[1].normal[2] < 0.7 then print("wall at", hits[1].fraction) end
+```
+
+### `physics.penetration(shape: entity, pos: vec3, excludes?: table, layer?: int) -> table|nil`
+
+every solid body the shape overlaps when placed at `pos` (unrotated), deepest first: {{depth = n, dir = {x,y,z}, entity = e}, ...}. `dir` is the unit push-out that separates the shape from that body. The one query that still answers when a shape is inside geometry, where every cast reports fraction 0 - use it to un-stick, or to ask whether a pose is free. Resting contact on the floor typically reports a depth of ~1e-4, so threshold on `depth` before reacting. nil when the shape overlaps nothing.
+
+```lua
+local p = physics.penetration(capsule, {0, 1, 0})
+if p and p[1].depth > 0.05 then print("stuck in", p[1].entity) end
+```
 
 ### `physics.raycast_screen(mx: number, my: number, maxDist: number, excludes?: table, cam?: entity, layer?: int) -> table|nil`
 
@@ -434,11 +465,29 @@ the next UI layout order number. Call it once per widget you create and store it
 
 call the function named by a "name.LuaScript.fn" URL with no argument - the headless stand-in for a button click or widget change (used by tests).
 
+### `ui.theme(o [, canvas])`
+
+default look for UI windows created *after* this call: o = { font = "fonts/Cinzel-Bold.ttf", px = 18, rounding = 12, frame = 4, borderPx = 1.5,
+
+```lua
+      bg = {r,g,b,a}, border = {r,g,b,a}, accent = {r,g,b,a}, btn = {r,g,b,a} }.
+Font paths resolve from the assets root; bg alpha < 1 makes the panel glass (the canvas blends). `rounding`
+is the panel's corner radius, `frame` the cell's (omit it to follow `rounding`). border/accent/btn are the
+game palette: the panel outline and cell hairlines, the outline of whichever cell is active, and the cell
+fill (hover/active are brightenings of it). borderPx > 0 strokes the panel edge plus a soft glow inside it.
+With a canvas the theme applies to that window only (per-window fonts); without it becomes the default for
+later windows. ImGui keeps style and fonts per canvas context, so already-drawn windows keep their look.
+```
+
 ## engine
 
 ### `engine.performance_metrics() -> string`
 
 the engine's per-frame performance summary (fps + per-phase ms averages), refreshed by the engine every frame; poll it from _animate to display in a UI text widget.
+
+### `engine.viewport() -> {w,h}`
+
+the rendered framebuffer size in physical pixels (Retina-scaled, so this is what the renderer actually rasterizes - not glfw window size). nil under --no-graphics: callers that lay out HUD panels must fall back to a default distance.
 
 ## input
 
@@ -505,6 +554,14 @@ plays an AnimationClip: `clip` = clip entity ref, time/speed, loop 0=once 1=loop
 | playing | bool |  | pause/resume playback |
 | strength | number | [0.0, 1.0] | same field blend by relative weight (crossfade) - ANIMATION_BLEND_PLAN.md |
 
+### Name
+
+entity name; writable so scripts can name generated entities (scene.name reads it)
+
+| field | type | range |
+|---|---|---|
+| id | string |  |
+
 ### UIWidget
 
 marker for a drawable UI widget; `order` is its layout position among siblings
@@ -521,6 +578,12 @@ a clickable button; on click the exported function named by `target_url` is call
 |---|---|---|---|
 | label | string |  | button text |
 | target_url | string |  | "name.LuaScript.fn" called on click (this entity as arg 1) |
+| icon | string |  | asset-relative PNG drawn left of the label (transparent ok); empty = label-only |
+| w | number | [0.0, 400.0] | button width in px (0 = fit content); set it so buttons sharing a row are the same size |
+| h | number | [0.0, 200.0] | button height in px (0 = fit content) |
+| enabled | bool |  | false: greyed out and unclickable, but still laid out (an empty slot keeps its place) |
+| selected | bool |  | accent outline on this cell: the active one of a row (equipped weapon, selected tab) |
+| badge | string |  | short text in the cell's lower-right corner (an item count); empty = nothing drawn |
 
 ### UICanvas
 
@@ -561,6 +624,14 @@ a tab page inside a UI window
 |---|---|---|---|
 | label | string |  | tab label; widgets parented under it draw on this page |
 
+### UISame
+
+layout marker: the next sibling widget draws on this row (toolbars, item grids)
+
+| field | type | range | description |
+|---|---|---|---|
+| gap | number | [0.0, 200.0] | extra horizontal gap before the next widget, in px (0 = default item spacing) |
+
 ### UIText
 
 a static (or bound) text line
@@ -568,6 +639,16 @@ a static (or bound) text line
 | field | type | range | description |
 |---|---|---|---|
 | label | string |  | the text to show (live-updates when bound via Bind) |
+
+### UIImage
+
+a bare glyph in the layout flow (a heart beside a number); no button, no interaction
+
+| field | type | range | description |
+|---|---|---|---|
+| src | string |  | asset-relative PNG (transparent ok) |
+| w | number | [0.0, 400.0] | width in px (0 = native; follows the aspect when only height is set) |
+| h | number | [0.0, 400.0] | height in px (0 = native) |
 
 ### UISection
 
@@ -692,7 +773,7 @@ environment lighting: intensity + environment texture ref (`tex`)
 
 | field | type | range | description |
 |---|---|---|---|
-| intensity | number | [0.0, 10.0] | environment-light multiplier |
+| intensity | number | [0.0, 2.0] | in the band scenes actually use (~0.1-1.5) |
 | tex | entity-ref |  | HDRI texture entity for image-based lighting and reflections |
 
 ### PointLight
@@ -712,6 +793,24 @@ point light: color (vec3), intensity, radius (falloff), on 0/1, shadow tuning fi
 | shadowBiasSlope | number | [0.0, 4.0] | shadow acne tuning: slope-scaled depth bias |
 | shadowSearchScale | number | [0.5, 16.0] | contact-hardening search scale (higher = tighter penumbra) |
 | shadowMaxRadius | number | [1.0, 64.0] | maximum penumbra radius in the shadow map |
+
+### SunLight
+
+directional sun: dir (vec3, direction light travels), color, intensity, angularRadius (penumbra width), shadowRange, cascadeBlend and shadow tuning fields; shadows use a cascaded shadow map
+
+| field | type | range | description |
+|---|---|---|---|
+| on | number | [0.0, 1.0] | 0/1 switch |
+| dir | vec3 |  | world direction the light travels (the sun sits at -dir); normalized when used |
+| color | vec3 |  | RGB tint of the light |
+| intensity | number | [0.0, 50.0] | irradiance (no distance falloff, unlike a point light) |
+| angularRadius | number | [0.0, 0.1] | sun half-angle in radians: larger = softer penumbra and wider specular |
+| shadowRange | number | [5.0, 400.0] | world distance from the camera covered by the cascade chain (meters) |
+| cascadeBlend | number | [0.0, 0.5] | fraction of each cascade's depth range cross-faded into the next (hides cascade seams) |
+| shadowNormalBias | number | [0.0, 2.0] | shadow acne tuning: push samples along the normal (meters) |
+| shadowBiasBase | number | [0.0, 1.0] | shadow acne tuning: constant depth bias (meters) |
+| shadowSearchScale | number | [0.5, 16.0] | contact-hardening search scale (higher = tighter penumbra) |
+| shadowMaxRadius | number | [1.0, 64.0] | maximum penumbra search radius in shadow-map texels |
 
 ### SoftBodyData
 
@@ -891,6 +990,7 @@ mouse state: x/y position, button_0..3
 |---|---|---|---|
 | x | number | [0.0, 3840.0] | cursor X in window pixels (read-only) |
 | y | number | [0.0, 2160.0] | cursor Y in window pixels (read-only) |
+| wheel | number | [-10.0, 10.0] | scroll delta since last frame, positive = up (read-only; zeroed each stepMouse) |
 | button_0 | bool |  | left mouse button held (read-only; frozen while ImGui has the mouse) |
 | button_1 | bool |  | right mouse button held (read-only) |
 | button_2 | bool |  | middle mouse button held (read-only) |

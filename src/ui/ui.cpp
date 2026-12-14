@@ -20,6 +20,8 @@ struct UiCtx {
 
 UiHandles g_h;
 std::unordered_map<entt::entity, UiCtx> g_ctxs;
+UiTheme g_theme;                                     // default for contexts created after ui.theme(o)
+std::unordered_map<entt::entity, UiTheme> g_themes;   // per-canvas overrides: ui.theme(o, canvas)
 std::function<void(const std::string&, entt::entity)> g_buttonHook;
 std::function<void(const std::string&, entt::entity)> g_changeHook;
 bool g_demoOpen = false;
@@ -284,6 +286,68 @@ void uiShutdown() {
         c.ctx = nullptr;
     }
     g_ctxs.clear();
+    g_themes.clear();
+}
+
+namespace {
+// the theme a context should start with: its own override if ui.theme(o, canvas) set one
+const UiTheme& themeFor(entt::entity canvas) {
+    const auto it = g_themes.find(canvas);
+    return it != g_themes.end() ? it->second : g_theme;
+}
+
+// a cell fill brightened toward white by k (0 = unchanged): hover and active are the same hue, just lifted,
+// so a toolbar theme supplies one colour instead of three that have to be kept in step by hand
+static ImVec4 lift(const float c[4], float k) {
+    return ImVec4{c[0] + (1.0f - c[0]) * k, c[1] + (1.0f - c[1]) * k, c[2] + (1.0f - c[2]) * k, c[3]};
+}
+
+// style + font for a freshly created context: ImGui keeps both per-context, so this runs once per canvas
+void applyTheme(const UiTheme& t, ImGuiStyle& st, ImGuiIO& io) {
+    st.WindowRounding = t.rounding;
+    // cells keep their own (smaller) radius: a 14px panel corner beside a 14px cell corner reads as blobs
+    const float frame = t.frame < 0.0f ? t.rounding : t.frame;
+    st.FrameRounding = st.GrabRounding = st.ScrollbarRounding = frame;
+    if (t.hasBg)
+        st.Colors[ImGuiCol_WindowBg] = ImVec4(t.bg[0], t.bg[1], t.bg[2], t.bg[3]);
+    if (t.hasPalette) {
+        st.Colors[ImGuiCol_Border] = ImVec4(t.border[0], t.border[1], t.border[2], t.border[3]);
+        // ImGui has no slot for "outline of the cell the player picked", so the accent rides CheckMark: a
+        // toolbar has no checkboxes, and the button draw reads it back out of the style. One palette, one place
+        st.Colors[ImGuiCol_CheckMark] = ImVec4(t.accent[0], t.accent[1], t.accent[2], t.accent[3]);
+        st.Colors[ImGuiCol_Button] = ImVec4(t.btn[0], t.btn[1], t.btn[2], t.btn[3]);
+        st.Colors[ImGuiCol_ButtonHovered] = lift(t.btn, 0.22f);
+        st.Colors[ImGuiCol_ButtonActive] = lift(t.btn, 0.40f);
+    }
+    if (t.font.empty())
+        return;
+    const std::string file = assetsRoot() + "/" + t.font;
+    if (!io.Fonts->AddFontFromFileTTF(file.c_str(), t.fontPx))
+        std::fprintf(stderr, "3dsim: ui: font not loaded: %s\n", file.c_str());
+}
+
+// the panel frame: a crisp hairline at the edge with two wider, fainter strokes just inside it for the glow.
+// Inward only - the canvas texture *is* the panel, so anything outside the rect would be clipped away
+void strokePanel(ImDrawList* dl, const ImVec2& p0, const ImVec2& p1, const UiTheme& t) {
+    if (t.borderPx <= 0.0f || t.border[3] <= 0.0f)
+        return;
+    const auto col = [&](float aMul) {
+        return IM_COL32((int)(t.border[0] * 255.0f), (int)(t.border[1] * 255.0f), (int)(t.border[2] * 255.0f),
+                        (int)(t.border[3] * aMul * 255.0f));
+    };
+    const struct { float inset, w, a; } passes[] = {{6.0f, 8.0f, 0.06f}, {2.5f, 4.0f, 0.13f},
+                                                    {t.borderPx * 0.5f, t.borderPx, 1.0f}};
+    for (const auto& q : passes)
+        dl->AddRect(ImVec2{p0.x + q.inset, p0.y + q.inset}, ImVec2{p1.x - q.inset, p1.y - q.inset}, col(q.a),
+                    std::max(0.0f, t.rounding - q.inset), 0, q.w);
+}
+}
+
+void uiSetTheme(const UiTheme& t, entt::entity canvas) {
+    if (canvas == entt::null)
+        g_theme = t;
+    else
+        g_themes[canvas] = t;
 }
 
 void uiEnsureContext(const entt::registry& reg, entt::entity canvas, VkRenderPass rp, VkFramebuffer fb) {
@@ -295,6 +359,7 @@ void uiEnsureContext(const entt::registry& reg, entt::entity canvas, VkRenderPas
     c.ctx = ImGui::CreateContext();
     ImGui::SetCurrentContext(c.ctx);
     ImGui::StyleColorsDark();
+    applyTheme(themeFor(canvas), ImGui::GetStyle(), ImGui::GetIO());
     c.px = px;
     c.rp = rp;
     c.fb = fb;
@@ -341,7 +406,10 @@ void uiFrame(entt::registry& reg, const std::vector<UiFeed>& feeds) {
         BindLink l;
         const bool draw = bindResolve(reg, reg.try_get<Bind>(e), l);
         if (draw) {
-            if (auto* s = reg.try_get<UISliderF>(e)) {
+            if (auto* m = reg.try_get<UISame>(e)) {
+                // layout marker only: pull the next item onto this row (-1 = default item spacing)
+                ImGui::SameLine(0.0f, m->gap > 0.0f ? m->gap : -1.0f);
+            } else if (auto* s = reg.try_get<UISliderF>(e)) {
                 bindSyncIn(l, &s->value, sizeof s->value);
                 if (l.disabled)
                     ImGui::BeginDisabled();
@@ -391,9 +459,25 @@ void uiFrame(entt::registry& reg, const std::vector<UiFeed>& feeds) {
                     drawBoundText(reg, l.r);
                 else
                     ImGui::TextUnformatted(t->label.c_str());
+            } else if (auto* im = reg.try_get<UIImage>(e)) {
+                // a bare glyph: Dummy reserves its box in the flow, then the draw list paints over that box,
+                // centred on the text line so it sits beside a number rather than above or below it
+                const ImTextureID tex = im->src.empty() ? 0 : uiLoadIcon(im->src);
+                const UiIcon& ic = g_icons[im->src];
+                const float ih = im->h > 0.0f ? im->h : (ic.h > 0 ? (float)ic.h : 16.0f);
+                const float iw = im->w > 0.0f ? im->w : (ic.h > 0 ? (float)ic.w * (ih / (float)ic.h) : ih);
+                ImGui::AlignTextToFramePadding();
+                const ImVec2 p = ImGui::GetCursorScreenPos(); // before Dummy: after it, the cursor has moved on
+                ImGui::Dummy(ImVec2(iw, ImGui::GetTextLineHeight()));
+                if (tex)
+                    ImGui::GetWindowDrawList()->AddImage(
+                        tex, ImVec2{p.x, p.y + (ImGui::GetTextLineHeight() - ih) * 0.5f},
+                        ImVec2{p.x + iw, p.y + (ImGui::GetTextLineHeight() + ih) * 0.5f}, ImVec2{0.0f, 1.0f},
+                        ImVec2{1.0f, 0.0f});
             } else if (auto* b = reg.try_get<UIButton>(e)) {
                 bool clicked = false;
                 const ImTextureID icon = b->icon.empty() ? 0 : uiLoadIcon(b->icon);
+                ImGui::BeginDisabled(!b->enabled); // an inert button still occupies its place in the row
                 if (icon) {
                     // icon + label composite: transparent hit region, manual button background, then the
                     // image and text over it (ImGui::Button cannot host an image inside its rect). The
@@ -401,29 +485,50 @@ void uiFrame(entt::registry& reg, const std::vector<UiFeed>& feeds) {
                     const UiIcon& ic = g_icons[b->icon];
                     const ImVec2 pad = ImGui::GetStyle().FramePadding;
                     const ImVec2 tsz = ImGui::CalcTextSize(b->label.c_str());
-                    const float ih = 24.0f;
+                    // a sized cell is an icon well: the glyph fills it (minus padding) rather than sitting at
+                    // text height, which is what lets a toolbar read as icons instead of shrunken labels
+                    const float ih = b->h > 0.0f ? std::max(8.0f, b->h - 2.0f * pad.y) : 24.0f;
                     const float iw = ic.h ? (float)ic.w * (ih / (float)ic.h) : ih;
-                    const ImVec2 sz{ tsz.x + iw + 3.0f * pad.x, std::max(tsz.y, ih) + 2.0f * pad.y };
+                    const ImVec2 fit{ tsz.x + iw + 3.0f * pad.x, std::max(tsz.y, ih) + 2.0f * pad.y };
+                    // an explicit size keeps a toolbar uniform; the content then centres inside it
+                    const ImVec2 sz{ b->w > 0.0f ? b->w : fit.x, b->h > 0.0f ? b->h : fit.y };
                     ImGui::InvisibleButton(b->label.c_str(), sz);
                     clicked = ImGui::IsItemClicked();
-                    const bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive();
+                    const bool hov = !b->enabled ? false : ImGui::IsItemHovered();
+                    const bool act = !b->enabled ? false : ImGui::IsItemActive();
                     ImDrawList* dl = ImGui::GetWindowDrawList();
                     const ImVec2 p0 = ImGui::GetItemRectMin(), p1 = ImGui::GetItemRectMax();
+                    const float rad = ImGui::GetStyle().FrameRounding;
                     dl->AddRectFilled(p0, p1,
                                       ImGui::GetColorU32(act ? ImGuiCol_ButtonActive
                                                              : hov ? ImGuiCol_ButtonHovered
                                                                    : ImGuiCol_Button),
-                                      ImGui::GetStyle().FrameRounding);
+                                      rad);
+                    // cell hairline whenever the theme's border colour is visible: a game palette draws the
+                    // grid, and an editor theme that sets one gets it too, which is not a bad look
+                    const ImU32 hair = ImGui::GetColorU32(ImGuiCol_Border);
+                    if (hair >> 24 != 0)
+                        dl->AddRect(p0, p1, hair, rad, 0, 1.0f);
+                    if (b->selected) // the active cell of a row: outline only, so the icon stays readable
+                        dl->AddRect(p0, p1, ImGui::GetColorU32(ImGuiCol_CheckMark), rad, 0, 1.6f);
                     const float cy = (p0.y + p1.y) * 0.5f;
+                    const float x0 = p0.x + std::max(pad.x, (sz.x - fit.x) * 0.5f);
                     // V-flipped uvs: stb loads top-down, Vulkan images are bottom-up
-                    dl->AddImage(icon, ImVec2{ p0.x + pad.x, cy - ih * 0.5f },
-                                 ImVec2{ p0.x + pad.x + iw, cy + ih * 0.5f }, ImVec2{ 0.0f, 1.0f },
+                    dl->AddImage(icon, ImVec2{ x0, cy - ih * 0.5f },
+                                 ImVec2{ x0 + iw, cy + ih * 0.5f }, ImVec2{ 0.0f, 1.0f },
                                  ImVec2{ 1.0f, 0.0f });
-                    dl->AddText(ImVec2{ p0.x + 2.0f * pad.x + iw, cy - tsz.y * 0.5f },
-                                ImGui::GetColorU32(ImGuiCol_Text), b->label.c_str());
+                    dl->AddText(ImVec2{ x0 + pad.x + iw, cy - tsz.y * 0.5f },
+                                ImGui::GetColorU32(b->enabled ? ImGuiCol_Text : ImGuiCol_TextDisabled),
+                                b->label.c_str());
+                    if (!b->badge.empty()) { // a count belongs to the cell, not to a widget beside it
+                        const ImVec2 bs = ImGui::CalcTextSize(b->badge.c_str());
+                        dl->AddText(ImVec2{ p1.x - bs.x - 4.0f, p1.y - bs.y - 2.0f },
+                                    ImGui::GetColorU32(ImGuiCol_CheckMark), b->badge.c_str());
+                    }
                 } else {
-                    clicked = ImGui::Button(b->label.c_str());
+                    clicked = ImGui::Button(b->label.c_str(), ImVec2(b->w, b->h));
                 }
+                ImGui::EndDisabled();
                 if (clicked && g_buttonHook)
                     g_buttonHook(b->target_url, e);
                 // the hook may have destroyed this widget (e.g. a tab rebuild): re-fetch before writing back
@@ -483,6 +588,8 @@ void uiFrame(entt::registry& reg, const std::vector<UiFeed>& feeds) {
             ImGui::SetNextWindowSize(ImVec2(c.px.x, c.px.y), ImGuiCond_Always);
             ImGui::Begin(cfg.title.c_str(), nullptr, cfg.flags);
             drawKids(win);
+            const ImVec2 wp = ImGui::GetWindowPos(), wsz = ImGui::GetWindowSize();
+            strokePanel(ImGui::GetWindowDrawList(), wp, ImVec2{wp.x + wsz.x, wp.y + wsz.y}, themeFor(f.canvas));
             ImGui::End();
         }
         if (f.demo)

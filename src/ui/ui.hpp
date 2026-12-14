@@ -25,6 +25,24 @@ void uiSetChangeHook(std::function<void(const std::string&, entt::entity)> fn);
 // uses it to freeze MouseInput so scene scripts don't see clicks that were meant for a widget
 bool uiMouseItemActive();
 
+// Default look for canvas contexts created after the call. ImGui keeps its style and font atlas per context,
+// and a context is created lazily per canvas, so the spec is stored here and applied at context creation:
+// windows that already exist keep the look they were built with.
+struct UiTheme {
+    std::string font;             // ttf/otf path, assets-root relative; empty = ImGui's bitmap default
+    float fontPx = 16.0f;         // rasterized size in canvas pixels (one bitmap is baked per size)
+    float rounding = 0.0f;        // window corner radius in px (and cell radius unless `frame` is set)
+    float frame = -1.0f;          // cell/field corner radius in px; -1 = follow `rounding`
+    float borderPx = 0.0f;        // panel outline width in px; >0 also strokes the soft glow just inside it
+    float bg[4] = {0, 0, 0, 1};   // window background rgba; alpha < 1 lets the scene show through the panel
+    float border[4] = {0, 0, 0, 0};   // panel outline and cell hairline rgba (alpha 0 = no hairlines)
+    float accent[4] = {0, 0, 0, 0};   // the active-cell outline and badge text ("this one is selected")
+    float btn[4] = {0, 0, 0, 0};      // cell fill; hover/active are brightenings of the same colour
+    bool hasBg = false;
+    bool hasPalette = false;      // border/accent/btn came in together: a game toolbar rather than an editor
+};
+void uiSetTheme(const UiTheme&, entt::entity canvas = entt::null);
+
 struct UiFeed {
     entt::entity canvas = entt::null;
     ImVec2 pos{-1.0f, -1.0f};

@@ -2,15 +2,21 @@
 -- physics.convex_decompose on a raw Geometry table vs an entity, and a RigidBody built from the
 -- decomposed hulls settling to rest (folded in from decomp_check).
 
-local MAX_HULLS = 6
-local MAX_VERTS = 12
+local MAX_HULLS = 8
+local MAX_VERTS = 64
 local THRESHOLD = 0.05
+
+-- An L-shaped prism, concave by construction and built in code, so decomposition coverage has no asset
+-- dependency: the shipped glb meshes are art geometry that CoACD rejects as non-manifold (0 hulls)
+local function lShapeGeo()
+    return mesh.extrude({ profile = { { 0, 0 }, { 2, 0 }, { 2, 1 }, { 1, 1 }, { 1, 3 }, { 0, 3 } }, height = 1.0 })
+end
 
 local tick = 0
 
 function _on_ready(self)
     -- 1. parse as a table; zero world entities should be created by this call
-    local ok, tbl = pcall(graphics.gltf, "sword_collider.glb")
+    local ok, tbl = pcall(graphics.gltf, "magic_staff_1.glb")
     t.check("gltf table parse", ok, tostring(tbl))
     if not ok then
         t.done()
@@ -46,15 +52,22 @@ function _on_ready(self)
     end
     print(string.format("P2COUNTS mesh=%d mat=%d tex=%d", nMesh, nMat, nTex))
 
-    -- 2. convex_decompose on the raw collider table (no entity involved)
-    local col = tbl["Mesh_0.001"]
-    t.check("collider node in table", col and col.Geometry ~= nil)
-    if not col or not col.Geometry then
+    -- 2. convex_decompose on a raw Geometry table (no entity involved). The gltf's mesh node is located by
+    -- what it holds rather than by name, so swapping the model under this test does not break it
+    local colKey
+    for k, node in pairs(tbl) do
+        if node.Geometry then
+            colKey = k
+            break
+        end
+    end
+    t.check("mesh node in table", colKey ~= nil, tostring(colKey))
+    if not colKey then
         t.done()
         return
     end
-    local ok2, hullsTbl = pcall(physics.convex_decompose, col.Geometry, MAX_HULLS, MAX_VERTS, THRESHOLD)
-    t.check("decompose(table)", ok2 and #hullsTbl > 0, tostring(hullsTbl))
+    local ok2, hullsTbl = pcall(physics.convex_decompose, lShapeGeo(), MAX_HULLS, MAX_VERTS, THRESHOLD)
+    t.check("decompose(table)", ok2 and #hullsTbl >= 2, tostring(hullsTbl)) -- concave input must split, not fall back to one hull
     if not ok2 then
         t.done()
         return
@@ -75,14 +88,16 @@ function _on_ready(self)
     print(string.format("P2SPAWN n=%d", nSpawned))
 
     -- Renderable.geom must be wired to the node's own entity
-    local e = spawned["Mesh_0.001"]
+    local e = spawned[colKey]
     local rend = scene.component(e, "Renderable")
     t.check("spawn: Renderable.geom is self", rend and rend.geom == e,
             tostring(rend and rend.geom))
 
-    -- 4. convex_decompose on the spawned entity; must match the table result
-    local ok4, hulls = pcall(physics.convex_decompose, e, MAX_HULLS, MAX_VERTS, THRESHOLD)
-    t.check("decompose(entity)", ok4 and #hulls > 0, tostring(hulls))
+    -- 4. convex_decompose on the same shape as an entity; must match the table result
+    local src = scene.entity("decompSrc")
+    scene.replace(src, "Geometry", lShapeGeo())
+    local ok4, hulls = pcall(physics.convex_decompose, src, MAX_HULLS, MAX_VERTS, THRESHOLD)
+    t.check("decompose(entity)", ok4 and #hulls >= 2, tostring(hulls))
     if not ok4 or #hulls == 0 then
         t.done()
         return

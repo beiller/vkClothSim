@@ -16,6 +16,16 @@ public:
     void interpolatePoses(entt::registry& reg, float alpha) { m_scene.interpolateInto(reg, alpha); }
     RayHit raycast(const V3& origin, const V3& dir, float maxDist,
                    const std::vector<entt::entity>& excludes = {}, int layer = -1) const;
+    // Swept-convex / overlap queries against solid bodies (see RigidScene for semantics). Non-const: they build and
+    // cache the Jolt shape of the queried shape entity.
+    std::vector<ShapeCastHit> shapeCast(entt::registry& reg, entt::entity shapeEnt, const V3& from, const V3& dir,
+                                        float dist, const std::vector<entt::entity>& excludes = {}, int layer = -1) {
+        return m_scene.shapeCast(reg, shapeEnt, from, dir, dist, excludes, layer);
+    }
+    std::vector<PenetrationHit> penetrate(entt::registry& reg, entt::entity shapeEnt, const V3& pos,
+                                         const std::vector<entt::entity>& excludes = {}, int layer = -1) {
+        return m_scene.penetrate(reg, shapeEnt, pos, excludes, layer);
+    }
     Transform pose(entt::entity e) const { return m_scene.pose(e); }
     entt::entity entityFor(JPH::BodyID id) const { return m_scene.entityFor(id); }
     void reset() { m_scene.reset(); }

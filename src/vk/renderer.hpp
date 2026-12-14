@@ -40,7 +40,7 @@ public:
     int textureFor(entt::entity e, entt::registry& reg);
     entt::entity resolveTex(entt::registry& reg, entt::entity e);
     void syncEnvironments(VkApp& app, entt::registry& reg);
-    void addGpuTexture(entt::entity e, const void* data, uint32_t w, uint32_t h, TexelFormat fmt);
+    void addGpuTexture(entt::entity e, const void* data, uint32_t w, uint32_t h, TexelFormat fmt, float lumCap = 0.0f);
     VkImage gpuTextureImage(entt::entity e) const {
         const auto it = m_entTex.find(e);
         return (it != m_entTex.end() && it->second < (int)m_texs.size() && m_texs[it->second].img != VK_NULL_HANDLE)
@@ -114,6 +114,8 @@ private:
         VkDeviceMemory mem = VK_NULL_HANDLE;
         VkImageView view = VK_NULL_HANDLE;
         uint32_t w = 0, h = 0;
+        // HDR textures only: the radiance an IBL cube may hold without overflowing half float (0 = no cap)
+        float lumCap = 0.0f;
     };
 
     // Async pipeline ring depth (FRAME_PACING.md phase 6) — must match VkApp::kSlots. Per-frame CPU-written
@@ -173,6 +175,8 @@ private:
     static VkRect2D eyeRegion(const View& v, VkExtent2D ext, int eye);
     void initShadow(VkApp& app);
     void renderShadowCubes(VkCommandBuffer cmd, const entt::registry& reg);
+    void initSunShadow();
+    void renderSunCascades(VkCommandBuffer cmd, const entt::registry& reg);
     void makeComputePass(const void* spv, uint32_t len, const std::vector<VkDescriptorSetLayoutBinding>& binds,
                          uint32_t pcSize, EnvPass& out, uint32_t maxSets = 1);
     void writeEnvSet(VkDescriptorSet set);
@@ -292,4 +296,17 @@ private:
     VkDescriptorImageInfo m_shadowInfo{};
     uint32_t m_shadowSize = 256;
     float m_shadowRange = 30.0f;
+
+    VkImage m_sunShadow = VK_NULL_HANDLE, m_sunDepth = VK_NULL_HANDLE;
+    VkDeviceMemory m_sunShadowMem = VK_NULL_HANDLE, m_sunDepthMem = VK_NULL_HANDLE;
+    VkImageView m_sunSampleView = VK_NULL_HANDLE;
+    VkImageView m_sunLayer[kSunCascades] = {};
+    VkImageView m_sunDepthLayer[kSunCascades] = {};
+    VkFramebuffer m_sunFb[kSunCascades] = {};
+    VkPipeline m_sunPipe = VK_NULL_HANDLE;
+    VkSampler m_sunShadowSampler = VK_NULL_HANDLE;
+    VkDescriptorImageInfo m_sunShadowInfo{};
+    VkBuffer m_sunUbuf[kRing] = {};
+    VkDeviceMemory m_sunMem[kRing] = {};
+    uint32_t m_sunShadowSize = 2048;
 };

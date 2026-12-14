@@ -1,11 +1,13 @@
 #include "ecs.hpp"
 #include "shadow_frag_spv.hpp"
+#include "shadow_sun_frag_spv.hpp"
 #include "shadow_vert_spv.hpp"
 #include "vk/cube_views.hpp"
 #include "vk/renderer.hpp"
 #include "vk/vkapp.hpp"
 #include "vk/vkutil.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 void Renderer::initShadow(VkApp& app) {
@@ -143,4 +145,149 @@ void Renderer::renderShadowCubes(VkCommandBuffer cmd, const entt::registry& reg)
                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, 1,
                  VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
                  (uint32_t)(n * 6));
+}
+
+void Renderer::initSunShadow() {
+    vkMakeCubeArrayImage(m_dev, m_pdev, m_sunShadowSize, kSunCascades, VK_FORMAT_R32_SFLOAT, m_sunShadow,
+                         m_sunShadowMem);
+    vkMakeDepthCubeImage(m_dev, m_pdev, m_sunShadowSize, m_sunDepth, m_sunDepthMem, kSunCascades);
+    for (uint32_t c = 0; c < kSunCascades; ++c) {
+        vkMakeSubresourceView(m_dev, m_sunShadow, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R32_SFLOAT,
+                              VK_IMAGE_ASPECT_COLOR_BIT, 0, c, 1, m_sunLayer[c]);
+        vkMakeSubresourceView(m_dev, m_sunDepth, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_D32_SFLOAT,
+                              VK_IMAGE_ASPECT_DEPTH_BIT, 0, c, 1, m_sunDepthLayer[c]);
+        const VkImageView atts[2] = {m_sunLayer[c], m_sunDepthLayer[c]};
+        makeFramebuffer(m_dev, m_shadowRp, m_sunShadowSize, m_sunShadowSize, atts, 2, m_sunFb[c]);
+    }
+    vkMakeSubresourceView(m_dev, m_sunShadow, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_FORMAT_R32_SFLOAT,
+                          VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, kSunCascades, m_sunSampleView);
+    vkMakeSamplerEx(m_dev, m_pdev, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, false,
+                    0.0f, 1.0f, m_sunShadowSampler);
+    m_sunShadowInfo = {m_sunShadowSampler, m_sunSampleView, VK_IMAGE_LAYOUT_GENERAL};
+    for (int s = 0; s < kRing; ++s)
+        vkMakeBuffer(m_dev, m_pdev, m_sunUbuf[s], m_sunMem[s], sizeof(SunUbo), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                     nullptr);
+    m_sunPipe = makeGraphicsPipeline(m_dev, m_shadowRp, shadow_vert_spv, shadow_vert_spv_len / 4, shadow_sun_frag_spv,
+                                     shadow_sun_frag_spv_len / 4, m_shadowPl, true, false);
+}
+
+// One ortho slab per cascade, each fitted to the bounding sphere of a view-frustum slice. The split
+// scheme blends uniform and logarithmic spacing so texel density stays near-constant across the
+// chain; the slab centre is then quantized to the cascade's own texel grid in light space, which is
+// what stops every shadow edge in the scene from shimmering as the camera moves.
+void Renderer::renderSunCascades(VkCommandBuffer cmd, const entt::registry& reg) {
+    SunUbo u{};
+    const SunLight* sun = nullptr;
+    for (auto [e, s] : reg.view<SunLight>().each())
+        if (s.on >= 0.5f && s.intensity > 0.0f) {
+            sun = &s;
+            break;
+        }
+    if (!sun) {
+        vkWriteBuffer(m_dev, m_sunMem[m_slot], &u, sizeof(SunUbo));
+        return;
+    }
+    const V3 travel = glm::length(sun->dir) > 1e-5f ? glm::normalize(sun->dir) : V3(0.0f, -1.0f, 0.0f);
+    const V3 L = -travel; // towards the sun
+    u.on = 1.0f;
+    u.dir[0] = travel.x;
+    u.dir[1] = travel.y;
+    u.dir[2] = travel.z;
+    for (int i = 0; i < 3; ++i)
+        u.color[i] = sun->color[i] * sun->intensity;
+    u.angularRadius = std::max(sun->angularRadius, 1e-4f);
+    u.params[0] = sun->shadowNormalBias;
+    u.params[1] = sun->shadowBiasBase;
+    u.params[2] = std::max(sun->shadowSearchScale, 0.5f);
+    u.params[3] = std::max(sun->shadowMaxRadius, 1.0f);
+    u.params2[0] = (float)m_sunShadowSize;
+    u.params2[1] = std::clamp(sun->cascadeBlend, 0.0f, 0.5f);
+
+    const V3 up = std::abs(L.z) < 0.99f ? V3(0.0f, 0.0f, 1.0f) : V3(0.0f, 1.0f, 0.0f);
+    const V3 sx = glm::normalize(glm::cross(up, L));
+    const V3 sy = glm::normalize(glm::cross(L, sx));
+    const Mat4 camInv = glm::inverse(m_camView.view);
+    const float tanX[2] = {m_camView.tanL, m_camView.tanR};
+    const float tanY[2] = {m_camView.tanD, m_camView.tanU};
+    const float n0 = std::max(m_camView.zNear, 0.05f);
+    const float farS = std::max(std::min(m_camView.zFar, sun->shadowRange), n0 + 1.0f);
+
+    struct Pc {
+        float viewProj[16];
+        float lightDirBias[4];
+    };
+    VkViewport vp{0.0f, 0.0f, (float)m_sunShadowSize, (float)m_sunShadowSize, 0.0f, 1.0f};
+    VkRect2D sc{0, 0, m_sunShadowSize, m_sunShadowSize};
+
+    float splitPrev = n0;
+    for (int c = 0; c < kSunCascades; ++c) {
+        const float q = (float)(c + 1) / (float)kSunCascades;
+        const float split = 0.6f * (n0 + (farS - n0) * q) + 0.4f * (n0 * std::pow(farS / n0, q));
+        V3 corners[8];
+        int k = 0;
+        for (float z : {splitPrev, split})
+            for (float tx : tanX)
+                for (float ty : tanY)
+                    corners[k++] = m_camView.pos + glm::vec3(camInv * V4(tx * z, ty * z, -z, 0.0f));
+        V3 center(0.0f);
+        float r = 0.0f;
+        for (const V3& p : corners)
+            center += p;
+        center *= 0.125f;
+        for (const V3& p : corners)
+            r = std::max(r, glm::length(p - center));
+        const float texelWorld = 2.0f * r / (float)m_sunShadowSize;
+        const float caster = r + 8.0f; // how far past the slice casters are still captured (tall geometry)
+        const V3 ls(glm::dot(sx, center), glm::dot(sy, center), glm::dot(L, center));
+        const V3 eye = sx * (std::round(ls.x / texelWorld) * texelWorld) +
+                       sy * (std::round(ls.y / texelWorld) * texelWorld) + L * (ls.z + caster + r);
+        const V4 tr{-glm::dot(sx, eye), -glm::dot(sy, eye), -glm::dot(L, eye), 1.0f};
+        const Mat4 lightView(sx.x, sy.x, L.x, 0.0f, sx.y, sy.y, L.y, 0.0f, sx.z, sy.z, L.z, 0.0f, tr.x, tr.y, tr.z,
+                             1.0f);
+        const Mat4 lightVP = glm::ortho(-r, r, -r, r, 0.5f, caster + 2.0f * r + 1.0f) * lightView;
+
+        std::memcpy(u.viewProj[c], &lightVP[0][0], sizeof(float) * 16);
+        u.texelWorld[c] = texelWorld;
+        u.splitFar[c] = split;
+        splitPrev = split;
+
+        Pc pc{};
+        std::memcpy(pc.viewProj, &lightVP[0][0], 64);
+        pc.lightDirBias[0] = L.x;
+        pc.lightDirBias[1] = L.y;
+        pc.lightDirBias[2] = L.z;
+        pc.lightDirBias[3] = sun->shadowNormalBias;
+        const float clearD = -glm::dot(center, L) + caster + r + 4.0f;
+
+        VkClearValue cv[2]{};
+        cv[0].color = {clearD, 0.0f, 0.0f, 1.0f};
+        cv[1].depthStencil = {1.0f, 0};
+        VkRenderPassBeginInfo rpb{};
+        rpb.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+        rpb.renderPass = m_shadowRp;
+        rpb.framebuffer = m_sunFb[c];
+        rpb.renderArea = {{0, 0}, {m_sunShadowSize, m_sunShadowSize}};
+        rpb.clearValueCount = 2;
+        rpb.pClearValues = cv;
+        vkCmdBeginRenderPass(cmd, &rpb, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdSetViewport(cmd, 0, 1, &vp);
+        vkCmdSetScissor(cmd, 0, 1, &sc);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_sunPipe);
+        vkCmdPushConstants(cmd, m_shadowPl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Pc),
+                           &pc);
+        for (auto [e, rend] : reg.view<Renderable>().each()) {
+            if (!rend.visible || rend.noShadow)
+                continue;
+            const int inst = instOf(e);
+            if (inst >= 0 && m_insts[(size_t)inst].alphaMode != 2 && m_insts[(size_t)inst].refraction <= 0.0f)
+                drawInstance(cmd, m_shadowPl, m_geoms[m_insts[(size_t)inst].geom], m_insts[(size_t)inst].set[m_slot]);
+        }
+        vkCmdEndRenderPass(cmd);
+    }
+
+    vkWriteBuffer(m_dev, m_sunMem[m_slot], &u, sizeof(SunUbo));
+    vkImgBarrier(cmd, m_sunShadow, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, 1,
+                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                 kSunCascades);
 }

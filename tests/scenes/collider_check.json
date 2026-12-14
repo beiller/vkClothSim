@@ -1,0 +1,6 @@
+{
+    "name": "collider placement check",
+    "objects": [
+        { "name": "probe", "script": "collider_check" }
+    ]
+}

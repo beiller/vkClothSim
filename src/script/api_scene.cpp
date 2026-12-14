@@ -425,13 +425,7 @@ int lSoftUpdatePins(lua_State* L) {
     return 0;
 }
 
-/// physics.raycast(origin: vec3, dir: vec3, maxDist: number, excludes?: table, layer?: int) -> table|nil | rigid-body
-/// raycast against the Jolt world. Returns {hit = true, pos = {x,y,z}, dist = number, entity = entity} (entity
-/// omitted when the hit body has no owning entity), or nil when nothing is hit within maxDist. `excludes` is an
-/// array of entities whose colliders are skipped; `layer` restricts the cast to bodies on that collision layer
-/// (default: all layers, including kLayerOff = 7).
-///     local h = physics.raycast({0, 5, 0}, {0, -1, 0}, 10)
-///     if h then print("floor at", h.pos[2]) end
+// Pushes a ray hit onto the Lua stack in the table shape physics.raycast / physics.raycast_screen return, or nil.
 int pushHit(lua_State* L, Engine& w, const RayHit& hit, const V3& origin) {
     if (!hit.hit) {
         lua_pushnil(L);
@@ -450,27 +444,122 @@ int pushHit(lua_State* L, Engine& w, const RayHit& hit, const V3& origin) {
     return 1;
 }
 
+// Reads an array of entities (a Lua query `excludes` argument) starting at stack index `idx`; absent when not a table.
+std::vector<entt::entity> readExcludes(lua_State* L, int idx) {
+    std::vector<entt::entity> out;
+    if (!lua_istable(L, idx))
+        return out;
+    for (int i = 1;; ++i) {
+        lua_geti(L, idx, i);
+        if (lua_isnoneornil(L, -1)) {
+            lua_pop(L, 1);
+            break;
+        }
+        out.push_back(luaReadEnt(L, -1));
+        lua_pop(L, 1);
+    }
+    return out;
+}
+
+/// physics.raycast(origin: vec3, dir: vec3, maxDist: number, excludes?: table, layer?: int) -> table|nil | rigid-body
+/// raycast against the Jolt world. Returns {hit = true, pos = {x,y,z}, dist = number, entity = entity} (entity
+/// omitted when the hit body has no owning entity), or nil when nothing is hit within maxDist. `excludes` is an
+/// array of entities whose colliders are skipped; `layer` restricts the cast to bodies on that collision layer
+/// (default: all layers, including kLayerOff = 7). Sensor volumes (KinematicBody.sensor) are never hit: they are
+/// overlap regions for trigger events, not geometry.
+///     local h = physics.raycast({0, 5, 0}, {0, -1, 0}, 10)
+///     if h then print("floor at", h.pos[2]) end
 int lRaycast(lua_State* L) {
     Engine& w = SceneScript::sSelf(L)->w();
     const V3 origin = luaReadV3(L, 1);
     const V3 dir = luaReadV3(L, 2);
     const auto maxDist = (float)luaL_checknumber(L, 3);
-    std::vector<entt::entity> excludes;
-    if (lua_istable(L, 4))
-        for (int i = 1;; ++i) {
-            lua_geti(L, 4, i);
-            if (lua_isnoneornil(L, -1)) {
-                lua_pop(L, 1);
-                break;
-            }
-            excludes.push_back(luaReadEnt(L, -1));
-            lua_pop(L, 1);
-        }
+    const std::vector<entt::entity> excludes = readExcludes(L, 4);
     int layer = -1;
     if (lua_isnumber(L, 5))
         layer = (int)luaL_checkinteger(L, 5);
     const RayHit hit = w.physics.raycast(origin, dir, maxDist, excludes, layer);
     return pushHit(L, w, hit, origin);
+}
+
+/// physics.shape_cast(shape: entity, from: vec3, dir: vec3, dist: number, excludes?: table, layer?: int) -> table|nil
+/// | sweeps a convex shape through the world and returns every solid body it touched, nearest first:
+/// {{fraction = f, pos = {x,y,z}, normal = {x,y,z}, depth = n, entity = e}, ...}. `shape` is a shape entity
+/// (CapsuleShape, BoxShape, ...) swept unrotated - its local axes stay world-aligned - and `from` is its centre. This
+/// is the query to drive locomotion with: it uses the shape's real radius, gives the surface normal to slide along,
+/// and reports fraction 0 for something already touching. Floor contacts arrive at fraction 0 like any other hit, so
+/// filter on `normal` when you only want walls. Sensors are never hit (see physics.raycast). nil if nothing is touched.
+///     local hits = physics.shape_cast(capsule, {0, 1, 0}, {1, 0, 0}, 0.5)
+///     if hits and hits[1].normal[2] < 0.7 then print("wall at", hits[1].fraction) end
+int lShapeCast(lua_State* L) {
+    Engine& w = SceneScript::sSelf(L)->w();
+    const entt::entity shapeEnt = luaReadEnt(L, 1);
+    const V3 from = luaReadV3(L, 2);
+    const V3 dir = luaReadV3(L, 3);
+    const auto dist = (float)luaL_checknumber(L, 4);
+    const std::vector<entt::entity> excludes = readExcludes(L, 5);
+    int layer = -1;
+    if (lua_isnumber(L, 6))
+        layer = (int)luaL_checkinteger(L, 6);
+    const std::vector<ShapeCastHit> hits = w.physics.shapeCast(w.reg, shapeEnt, from, dir, dist, excludes, layer);
+    if (hits.empty()) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_createtable(L, (int)hits.size(), 0);
+    for (size_t i = 0; i < hits.size(); ++i) {
+        LuaTable h(L);
+        h.setNum("fraction", hits[i].fraction);
+        luaPushV3(L, hits[i].pos);
+        lua_setfield(L, h.idx, "pos");
+        luaPushV3(L, hits[i].normal);
+        lua_setfield(L, h.idx, "normal");
+        h.setNum("depth", hits[i].depth);
+        const entt::entity bodyEnt = w.physics.entityFor(hits[i].body);
+        if (bodyEnt != entt::null) {
+            luaPushEnt(L, bodyEnt);
+            lua_setfield(L, h.idx, "entity");
+        }
+        lua_rawseti(L, -2, (int)i + 1);
+    }
+    return 1;
+}
+
+/// physics.penetration(shape: entity, pos: vec3, excludes?: table, layer?: int) -> table|nil | every solid body the
+/// shape overlaps when placed at `pos` (unrotated), deepest first: {{depth = n, dir = {x,y,z}, entity = e}, ...}.
+/// `dir` is the unit push-out that separates the shape from that body. The one query that still answers when a shape
+/// is inside geometry, where every cast reports fraction 0 - use it to un-stick, or to ask whether a pose is free.
+/// Resting contact on the floor typically reports a depth of ~1e-4, so threshold on `depth` before reacting. nil when
+/// the shape overlaps nothing.
+///     local p = physics.penetration(capsule, {0, 1, 0})
+///     if p and p[1].depth > 0.05 then print("stuck in", p[1].entity) end
+int lPenetration(lua_State* L) {
+    Engine& w = SceneScript::sSelf(L)->w();
+    const entt::entity shapeEnt = luaReadEnt(L, 1);
+    const V3 pos = luaReadV3(L, 2);
+    const std::vector<entt::entity> excludes = readExcludes(L, 3);
+    int layer = -1;
+    if (lua_isnumber(L, 4))
+        layer = (int)luaL_checkinteger(L, 4);
+    const std::vector<PenetrationHit> hits = w.physics.penetrate(w.reg, shapeEnt, pos, excludes, layer);
+    if (hits.empty()) {
+        lua_pushnil(L);
+        return 1;
+    }
+    lua_createtable(L, (int)hits.size(), 0);
+    for (size_t i = 0; i < hits.size(); ++i) {
+        LuaTable h(L);
+        h.setNum("depth", hits[i].depth);
+        luaPushV3(L, hits[i].dir);
+        lua_setfield(L, h.idx, "dir");
+        const entt::entity bodyEnt = w.physics.entityFor(hits[i].body);
+        if (bodyEnt != entt::null) {
+            luaPushEnt(L, bodyEnt);
+            lua_setfield(L, h.idx, "entity");
+        }
+        lua_rawseti(L, -2, (int)i + 1);
+    }
+    return 1;
 }
 
 /// physics.raycast_screen(mx: number, my: number, maxDist: number, excludes?: table, cam?: entity, layer?: int) ->
@@ -486,17 +575,7 @@ int lRaycastScreen(lua_State* L) {
     const float mx = (float)luaL_checknumber(L, 1);
     const float my = (float)luaL_checknumber(L, 2);
     const auto maxDist = (float)luaL_checknumber(L, 3);
-    std::vector<entt::entity> excludes;
-    if (lua_istable(L, 4))
-        for (int i = 1;; ++i) {
-            lua_geti(L, 4, i);
-            if (lua_isnoneornil(L, -1)) {
-                lua_pop(L, 1);
-                break;
-            }
-            excludes.push_back(luaReadEnt(L, -1));
-            lua_pop(L, 1);
-        }
+    const std::vector<entt::entity> excludes = readExcludes(L, 4);
     const entt::entity cam = lua_isnoneornil(L, 5) ? findActiveCamera(w.reg) : luaReadEnt(L, 5);
     if (cam == entt::null) {
         lua_pushnil(L);
@@ -1004,6 +1083,8 @@ void luaRegisterSoftTable(lua_State* L, SceneScript* host) {
 
 void luaRegisterPhysicsTable(lua_State* L, SceneScript* host) {
     reg(L, host, "raycast", lRaycast);
+    reg(L, host, "shape_cast", lShapeCast);
+    reg(L, host, "penetration", lPenetration);
     reg(L, host, "raycast_screen", lRaycastScreen);
     reg(L, host, "screen_ray", lScreenRay);
     reg(L, host, "convex_decompose", lConvexDecompose);

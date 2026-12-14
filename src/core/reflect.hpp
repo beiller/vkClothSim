@@ -158,6 +158,32 @@ static const FieldDesc kPointLight[] = {
     /// maximum penumbra radius in the shadow map
     {"shadowMaxRadius", OFF(PointLight, shadowMaxRadius), FieldKind::SliderF, 1.0f, 64.0f},
 };
+/// SunLight | directional sun: dir (vec3, direction light travels), color, intensity, angularRadius (penumbra
+/// width), shadowRange, cascadeBlend and shadow tuning fields; shadows use a cascaded shadow map
+static const FieldDesc kSunLight[] = {
+    /// 0/1 switch
+    {"on", OFF(SunLight, on), FieldKind::SliderF, 0.0f, 1.0f},
+    /// world direction the light travels (the sun sits at -dir); normalized when used
+    {"dir", OFF(SunLight, dir), FieldKind::DragV3},
+    /// RGB tint of the light
+    {"color", OFF(SunLight, color), FieldKind::Color},
+    /// irradiance (no distance falloff, unlike a point light)
+    {"intensity", OFF(SunLight, intensity), FieldKind::SliderF, 0.0f, 50.0f},
+    /// sun half-angle in radians: larger = softer penumbra and wider specular
+    {"angularRadius", OFF(SunLight, angularRadius), FieldKind::SliderF, 0.0f, 0.1f},
+    /// world distance from the camera covered by the cascade chain (meters)
+    {"shadowRange", OFF(SunLight, shadowRange), FieldKind::SliderF, 5.0f, 400.0f},
+    /// fraction of each cascade's depth range cross-faded into the next (hides cascade seams)
+    {"cascadeBlend", OFF(SunLight, cascadeBlend), FieldKind::SliderF, 0.0f, 0.5f},
+    /// shadow acne tuning: push samples along the normal (meters)
+    {"shadowNormalBias", OFF(SunLight, shadowNormalBias), FieldKind::SliderF, 0.0f, 2.0f},
+    /// shadow acne tuning: constant depth bias (meters)
+    {"shadowBiasBase", OFF(SunLight, shadowBiasBase), FieldKind::SliderF, 0.0f, 1.0f},
+    /// contact-hardening search scale (higher = tighter penumbra)
+    {"shadowSearchScale", OFF(SunLight, shadowSearchScale), FieldKind::SliderF, 0.5f, 16.0f},
+    /// maximum penumbra search radius in shadow-map texels
+    {"shadowMaxRadius", OFF(SunLight, shadowMaxRadius), FieldKind::SliderF, 1.0f, 64.0f},
+};
 /// SoftBodyData | GPU PBD soft-body params: pinned (0=free, >0=pinned), solver steps/passes,
 /// mass/damping/stiffness/tension/friction, cons = constraint param array, per-vertex pinning (pinW/pinMap/pinSrc)
 static const FieldDesc kSoftBodyData[] = {
@@ -517,6 +543,16 @@ static const FieldDesc kUIButton[] = {
     {"target_url", OFF(UIButton, target_url), FieldKind::Str},
     /// asset-relative PNG drawn left of the label (transparent ok); empty = label-only
     {"icon", OFF(UIButton, icon), FieldKind::Str},
+    /// button width in px (0 = fit content); set it so buttons sharing a row are the same size
+    {"w", OFF(UIButton, w), FieldKind::SliderF, 0.0f, 400.0f},
+    /// button height in px (0 = fit content)
+    {"h", OFF(UIButton, h), FieldKind::SliderF, 0.0f, 200.0f},
+    /// false: greyed out and unclickable, but still laid out (an empty slot keeps its place)
+    {"enabled", OFF(UIButton, enabled), FieldKind::Checkbox},
+    /// accent outline on this cell: the active one of a row (equipped weapon, selected tab)
+    {"selected", OFF(UIButton, selected), FieldKind::Checkbox},
+    /// short text in the cell's lower-right corner (an item count); empty = nothing drawn
+    {"badge", OFF(UIButton, badge), FieldKind::Str},
 };
 /// UICanvas | a UI canvas: its own GPU texture + quad; `w`/`h` are the full size in meters
 static const FieldDesc kUICanvas[] = {
@@ -552,10 +588,24 @@ static const FieldDesc kUITab[] = {
     /// tab label; widgets parented under it draw on this page
     {"label", OFF(UITab, label), FieldKind::Str},
 };
+/// UISame | layout marker: the next sibling widget draws on this row (toolbars, item grids)
+static const FieldDesc kUISame[] = {
+    /// extra horizontal gap before the next widget, in px (0 = default item spacing)
+    {"gap", OFF(UISame, gap), FieldKind::SliderF, 0.0f, 200.0f},
+};
 /// UIText | a static (or bound) text line
 static const FieldDesc kUIText[] = {
     /// the text to show (live-updates when bound via Bind)
     {"label", OFF(UIText, label), FieldKind::Str},
+};
+/// UIImage | a bare glyph in the layout flow (a heart beside a number); no button, no interaction
+static const FieldDesc kUIImage[] = {
+    /// asset-relative PNG (transparent ok)
+    {"src", OFF(UIImage, src), FieldKind::Str},
+    /// width in px (0 = native; follows the aspect when only height is set)
+    {"w", OFF(UIImage, w), FieldKind::SliderF, 0.0f, 400.0f},
+    /// height in px (0 = native)
+    {"h", OFF(UIImage, h), FieldKind::SliderF, 0.0f, 400.0f},
 };
 /// UISection | a (collapsible by default) labeled section; its children are added to it
 static const FieldDesc kUISection[] = {
@@ -639,7 +689,9 @@ static const TypeDesc kTypes[] = {
     {"GPUTexture", kGPUTexture},
     {"UIWindow", kUIWindow},
     {"UITab", kUITab},
+    {"UISame", kUISame},
     {"UIText", kUIText},
+    {"UIImage", kUIImage},
     {"UISection", kUISection},
     {"UISliderF", kUISliderF},
     {"UISliderI", kUISliderI},
@@ -652,6 +704,7 @@ static const TypeDesc kTypes[] = {
     {"Camera", kCamera},
     {"Environment", kEnvironment},
     {"PointLight", kPointLight},
+    {"SunLight", kSunLight},
     {"SoftBodyData", kSoftBodyData},
     {"RigidBody", kRigidBody},
     {"KinematicBody", kKinematicBody},
@@ -710,6 +763,8 @@ inline std::vector<std::pair<const TypeDesc*, std::function<const void*()>>> ent
         add("Environment", liveRef<Environment>(reg, e));
     if (reg.try_get<PointLight>(e))
         add("PointLight", liveRef<PointLight>(reg, e));
+    if (reg.try_get<SunLight>(e))
+        add("SunLight", liveRef<SunLight>(reg, e));
     if (reg.try_get<SoftBodyData>(e))
         add("SoftBodyData", liveRef<SoftBodyData>(reg, e));
     if (reg.try_get<RigidBody>(e))
@@ -769,6 +824,8 @@ inline std::vector<std::pair<const TypeDesc*, std::function<const void*()>>> ent
         add("UITab", liveRef<UITab>(reg, e));
     if (reg.try_get<UIText>(e))
         add("UIText", liveRef<UIText>(reg, e));
+    if (reg.try_get<UIImage>(e))
+        add("UIImage", liveRef<UIImage>(reg, e));
     if (reg.try_get<UISection>(e))
         add("UISection", liveRef<UISection>(reg, e));
     if (reg.try_get<UISliderF>(e))

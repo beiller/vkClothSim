@@ -69,6 +69,18 @@ function button(parent, label, action, icon)
     return widget(parent, "UIButton", { label = label, target_url = action, icon = icon })
 end
 
+-- a bare glyph in the flow (a heart beside a number): no button chrome, no click. w/h are canvas px;
+-- pass h only and the width follows the PNG's aspect
+function image(parent, src, w, h)
+    return widget(parent, "UIImage", { src = src, w = w or 0, h = h or 0 })
+end
+
+-- layout marker: the next sibling draws on the same row. This is the only way to build rows/grids -
+-- ImGui stacks vertically otherwise. gap = extra px between the two items (0 = default spacing)
+function same(parent, gap)
+    return widget(parent, "UISame", { gap = gap or 0.0 })
+end
+
 -- "name.Component.field" (names may contain dots: the last two segments are Component.field)
 local function parseBind(b)
     local field = b:match("%.[^%.]+$"):sub(2)
