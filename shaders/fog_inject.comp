@@ -1,0 +1,287 @@
+#version 450
+// Volumetric fog injection: one thread per froxel COLUMN (grid XY), marching front-to-back over the depth
+// slices. Each slice stores PREFIX-INTEGRATED values — RGB = in-scattered radiance accumulated from the eye to
+// this slice, A = transmittance over the same span — so the upsample is a lookup, not a second march.
+//
+// Slice depths are logarithmic (near..far), matching how depth precision is distributed: with the default
+// nearP 0.01 / farP 300 a linear layout would spend almost every slice inside the first metre and end in a
+// visible plane at the horizon.
+//
+// Point-light visibility is one jittered tap (blue-noise-ish hash per froxel) rather than the surface pass's
+// full cube search: the volume integrates along the ray, so a single tap converges visually and costs far less.
+// The sun does get the two-pass blocker search, because its shadow edges are what the eye reads as geometry.
+// Radiance uses the same inverse-square term as mesh_frag so shafts line up with the surfaces they light; local
+// lights have no range cutoff in this engine, hence the minContrib early-out instead of a loop over all 8.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 2) uniform sampler2D depthTex; // the R32 depth copy (GL convention -1..1, cleared to 1)
+layout(binding = 3) uniform UBO {
+    mat4 viewProj;
+    mat4 view;
+    vec3 camPos;
+    float envIntensity;
+    float shadowTexels;
+    vec4 frustum; // tanL tanR tanU tanD (signed, supports the asymmetric VR frustums)
+    float zNear;
+    float zFar;
+    vec2 screenSize;
+    vec4 pad2;
+    mat4 invView; // view space -> world: cv.view maps the other way, and using it twice rotates samples with the
+} ubo;            // camera at twice its rate (a light's glow then slides across the scene as you turn)
+layout(binding = 12) uniform samplerCubeArray shadowCube; // point lights: linear distance from the light
+layout(binding = 17) uniform sampler2DArray sunShadow; // one layer per cascade: linear depth along the sun dir
+const int MAX_LIGHTS = 8;
+struct Light {
+    vec4 posIntensity;
+    vec4 colorRadius;
+    vec4 onNearFar;
+    vec4 biasParams;
+};
+layout(binding = 13) uniform Lights {
+    int count;
+    Light lights[MAX_LIGHTS];
+} lts;
+layout(binding = 18) uniform Sun {
+    vec3 sunDir; // direction the light travels
+    float sunOn;
+    vec3 sunColor; // color * intensity
+    float sunAngularRadius;
+    mat4 sunViewProj[4];
+    vec4 sunTexelWorld; // world meters per shadow texel, per cascade
+    vec4 sunSplitFar; // view-space far distance of each cascade slice
+    vec4 sunParams; // normalBias, biasBase, searchScale, maxRadius
+    vec4 sunParams2; // shadowTexels, cascadeBlend, pad, pad
+} sunU;
+layout(binding = 23) uniform samplerCube envIrr; // irradiance cube, the same one mesh_frag takes ambient from
+layout(rgba16f, binding = 20) uniform writeonly image3D fogOut;
+
+layout(push_constant, std430) uniform FogParams {
+    vec2 gridSize; // froxel grid XY
+    float gridZ; // depth slices
+    float resScale; // scene pixels per froxel edge (drives the jitter radius)
+    float density; // extinction per metre
+    float albR, albG, albB; // single-scattering albedo
+    float g; // HG asymmetry
+    float sunMul;
+    float lightMul;
+    float frame; // jitter decorrelation
+    float minContrib; // skip a light below this inscatter contribution
+    float ambient; // dome (skylight) in-scatter scale
+    float padB, padC;
+} fog;
+
+const float PI = 3.14159265;
+
+float linDist(float z) {
+    return (2.0 * ubo.zNear * ubo.zFar) / ((1.0 - z) * ubo.zFar + (1.0 + z) * ubo.zNear);
+}
+
+// slice index -> view distance (logarithmic, so every slice covers a similar depth *ratio*)
+float sliceDist(float i) {
+    return ubo.zNear * pow(ubo.zFar / ubo.zNear, i / fog.gridZ);
+}
+
+// clip (-1..1 after the viewport flip) + distance -> view space; matches mesh_frag's convention exactly so
+// the grid and the rendered pixels agree on what a texel means
+vec3 clipToView(vec2 clip, float dist) {
+    vec4 f = ubo.frustum;
+    return vec3(((f.x + f.y) + clip.x * (f.y - f.x)) * 0.5 * dist,
+                ((f.z + f.w) + clip.y * (f.w - f.z)) * 0.5 * dist, -dist);
+}
+
+vec2 hash2(vec3 p) {
+    vec3 q = fract(p * vec3(443.897, 441.423, 437.195));
+    q += dot(q, q.yzx + 19.19);
+    return fract((q.xx + q.yz) * q.zx);
+}
+
+// Henyey-Greenstein phase function (normalized over the sphere). The surface pass has no phase term of its
+// own (IBL only), so this is the fog's single scattering lobe; g > 0 forward-scatters (sunbeams light up).
+// Mean radiance over the whole dome from the irradiance cube. Averaged over six axis directions rather than
+// sampled along world up: an indoor HDRI is often dark overhead, and fog scatters from the whole sky anyway.
+vec3 domeLight() {
+    const vec3 ax[6] = vec3[6](vec3(1, 0, 0), vec3(-1, 0, 0), vec3(0, 1, 0), vec3(0, -1, 0), vec3(0, 0, 1),
+                               vec3(0, 0, -1));
+    vec3 s = vec3(0.0);
+    for (int k = 0; k < 6; ++k)
+        s += textureLod(envIrr, ax[k], 0.0).rgb;
+    return s / 6.0;
+}
+
+float hg(float c, float g) {
+    float gg = g * g;
+    return (1.0 - gg) / (4.0 * PI * pow(max(1.0 + gg - 2.0 * g * c, 1e-3), 1.5));
+}
+
+// Sun visibility for a volume sample: no surface normal exists, so the bias is a fixed depth offset of a few
+// cascade texels (a volume cannot self-occlude the way a shaded surface does, but the ground plane still must
+// not shadow itself). Two-pass PCSS like the surface pass rather than one tap: a single tap staircases every
+// wedge edge into hard polygons that read as panels of phantom light next to geometry.
+float sunCascadeVis(int c, vec3 P, vec2 jit) {
+    vec4 cp = sunU.sunViewProj[c] * vec4(P, 1.0);
+    vec2 uv = cp.xy / max(abs(cp.w), 1e-4) * 0.5 + 0.5;
+    // How far outside the slab this sample projects, in texels. A surface is either inside a cascade or not, but
+    // a volume column reaches past the last one (the slabs stop at shadowRange), and both obvious answers there
+    // are wrong: returning "lit" draws a straight edge where the fog suddenly brightens, and clamping to the
+    // border reads whatever happens to sit on the slab's rim - if a caster's shadow touches it, everything
+    // beyond goes fully dark, a black wedge pinned to the camera. Fade to lit across a few texels instead.
+    vec2 outside = max(max(-uv, uv - vec2(1.0)), vec2(0.0)) * sunU.sunParams2.x;
+    float outF = clamp(max(outside.x, outside.y) / 8.0, 0.0, 1.0);
+    if (outF >= 1.0)
+        return 1.0;
+    vec3 L = normalize(-sunU.sunDir);
+    float refD = -dot(P, L);
+    float texel = max(sunU.sunTexelWorld[c], 1e-4);
+    float bias = sunU.sunParams.y + 2.0 * texel;
+    float stex = 1.0 / sunU.sunParams2.x;
+    // A search kernel narrower than a few texels misses the caster right at a shadow's edge, so visibility flips
+    // from fully lit to fully dark in one step and the wedge gets a knife edge (straight lines across the sky).
+    float search = stex * max(sunU.sunParams.z, 4.0);
+    vec2 j = (jit - 0.5) * stex; // decorrelate froxels so the box filter's residual averages out
+    float ca = cos(jit.x * 6.2831853), sa = sin(jit.x * 6.2831853); // rotate per froxel: no axis-aligned box
+    mat2 rot = mat2(ca, sa, -sa, ca);
+    // Pass 1: average the blockers actually in front of this sample; their distance sets the penumbra, so a
+    // shadow is crisp where it lands and wide behind. Estimating the gap from how much further the *view* ray
+    // had to travel instead gives every far-field sample a max-radius penumbra - a grey smudge that swallows
+    // the scene whenever near geometry (a shack wall) covers part of the sky.
+    float sumD = 0.0;
+    int n = 0;
+    for (int k = 0; k < 4; ++k) {
+        vec2 o = rot * (vec2(float(k & 1), float(k >> 1)) - 0.5) * search;
+        float d = texture(sunShadow, vec3(uv + j + o, float(c))).r;
+        if (d < refD) {
+            sumD += d;
+            ++n;
+        }
+    }
+    if (n == 0)
+        return 1.0; // nothing between here and the sun
+    float penTex = clamp(sunU.sunAngularRadius * max(refD - sumD / float(n), 0.0) / texel, 1.0,
+                         sunU.sunParams.w * (sunU.sunParams2.x / 256.0));
+    // Pass 2: PCF over that radius
+    float sum = 0.0;
+    for (int k = 0; k < 4; ++k) {
+        vec2 o = rot * (vec2(float(k & 1), float(k >> 1)) - 0.5) * (stex * penTex);
+        float d = texture(sunShadow, vec3(uv + j + o, float(c))).r;
+        sum += refD - bias <= d ? 1.0 : 0.0;
+    }
+    return mix(sum * 0.25, 1.0, outF); // fade out with the slab rather than switching at its rim
+}
+
+// Cascade selection and cross-fade mirror mesh_frag's sunShadowFactor exactly. Without the blend band the
+// resolution and bias change between cascades lands on a hard straight-edged boundary, and a volume integrates
+// the whole depth range, so those seams are far more visible here than on a surface.
+float sunVis(vec3 P, float vz, vec2 jit) {
+    int c = 3;
+    for (int i = 0; i < 4; ++i)
+        if (vz <= sunU.sunSplitFar[i]) {
+            c = i;
+            break;
+        }
+    float s = sunCascadeVis(c, P, jit);
+    float blend = sunU.sunParams2.y;
+    if (c < 3 && blend > 0.0) {
+        float f0 = c == 0 ? 0.0 : sunU.sunSplitFar[c - 1];
+        float band = max((sunU.sunSplitFar[c] - f0) * blend, 1e-4);
+        float t = clamp((vz - (sunU.sunSplitFar[c] - band)) / band, 0.0, 1.0);
+        if (t > 0.0)
+            s = mix(s, sunCascadeVis(c + 1, P, jit), t);
+    }
+    return s;
+}
+
+// Point-light visibility: shadowCube stores the linear distance from the light to the first caster along the
+// ray (same parameterization pcssShadow uses), so the test is a distance compare with a small jittered offset.
+float pointVis(vec3 L, float dist, Light li, int idx, vec2 jit) {
+    if (dist > li.onNearFar.z || dist < li.onNearFar.y)
+        return 1.0;
+    float texel = PI / (2.0 * ubo.shadowTexels); // one texel as an angle
+    vec3 t = normalize(cross(L, abs(L.z) < 0.9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0)));
+    vec3 b = cross(L, t);
+    vec3 dir = normalize(L + (t * (jit.x - 0.5) + b * (jit.y - 0.5)) * texel * max(li.colorRadius.w, 1e-3));
+    float d = texture(shadowCube, vec4(dir, idx)).r;
+    return dist - li.biasParams.x <= d ? 1.0 : 0.0;
+}
+
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(id, ivec2(fog.gridSize))))
+        return;
+    vec2 uv = (vec2(id) + 0.5) / fog.gridSize;
+    vec2 clip = 2.0 * uv - 1.0;
+    // Nearest surface anywhere in the cell, not whatever sits under its centre texel: a column whose centre
+    // lands on ground behind a wall would otherwise integrate fog straight through the wall (a bright panel
+    // floating in front of near geometry). Being conservative costs a little fog right at silhouettes, which
+    // the silhouette itself hides.
+    const vec2 hoff = 0.5 / fog.gridSize; // half a cell in UV
+    float sceneDist = 1e9; // 1e9: background, so every slice integrates
+    for (int s = 0; s < 5; ++s) {
+        const vec2 o = s == 0 ? vec2(0.0)
+                              : vec2(s == 1 ? -hoff.x : (s == 2 ? hoff.x : 0.0),
+                                     s == 3 ? -hoff.y : (s == 4 ? hoff.y : 0.0));
+        const float zs = texture(depthTex, uv + o).r;
+        if (zs < 1.0)
+            sceneDist = min(sceneDist, linDist(zs));
+    }
+    const vec3 alb = vec3(fog.albR, fog.albG, fog.albB);
+    const vec3 sigmaS = max(fog.density * alb, vec3(0.0));
+    const float sigmaT = max(fog.density, 1e-6);
+    const bool sunOn = sunU.sunOn > 0.5 && fog.sunMul > 0.0;
+    // Shaded fog still has the whole sky to scatter from. Without this, a column whose sun is blocked has zero
+    // in-scatter while transmittance over hundreds of metres is ~0, so the composite multiplies the scene to
+    // black: every wall drags a flat black wedge through the distance with it.
+    const vec3 ambRad = domeLight() * (fog.ambient * ubo.envIntensity / PI);
+    // Shadow edges cross successive log slices at nearly the same fraction of each span, which draws one hard
+    // arc per slice - a topographic map of contours around the caster. Uncorrelated sample radii turn that into
+    // noise the upsample averages away.
+    const float radJit = 1.0 + (hash2(vec3(id, 91.7)).x - 0.5) * 0.12;
+    vec3 L = vec3(0.0);
+    float T = 1.0;
+    for (int i = 0; i < int(fog.gridZ); ++i) {
+        const float zN = sliceDist(float(i));
+        const float zF = sliceDist(float(i + 1.0));
+        if (zN >= sceneDist) { // this slice and everything behind it is inside geometry: pass the prefix through
+            imageStore(fogOut, ivec3(id, i), vec4(L, T));
+            continue;
+        }
+        const float farC = min(zF, sceneDist); // clamp the last covered slice at the surface (no over-integration)
+        const float thick = max(farC - zN, 1e-5);
+        const float dMid = sqrt(max(zN * farC, 1e-8)) * radJit;
+        const vec3 vpos = clipToView(clip, dMid);
+        const vec3 P = (ubo.invView * vec4(vpos, 1.0)).xyz;
+        const vec3 toCam = normalize(-vpos); // view space: the froxel direction seen by the eye
+        const vec3 wtoCam = normalize((ubo.invView * vec4(toCam, 0.0)).xyz);
+        const vec2 j0 = hash2(vec3(id, float(i)) + fog.frame);
+        vec3 inscat = vec3(0.0);
+        if (sunOn) {
+            vec3 Ls = normalize(-sunU.sunDir);
+            // the sun's radiance carries no distance falloff (it is a directional source), so the phase term
+            // and the shadow tap are all that vary along the ray
+            inscat += sunU.sunColor * fog.sunMul * hg(dot(wtoCam, Ls), fog.g) *
+                      sunVis(P, dMid, j0);
+        }
+        if (fog.lightMul > 0.0)
+            for (int k = 0; k < MAX_LIGHTS; ++k) {
+                if (k >= lts.count)
+                    break;
+                Light li = lts.lights[k];
+                if (li.onNearFar.x < 0.5)
+                    continue;
+                vec3 Ld = li.posIntensity.xyz - P;
+                float d2 = max(dot(Ld, Ld), 0.01);
+                vec3 radiance = li.colorRadius.xyz * (li.posIntensity.w / d2);
+                // no range cutoff in this engine: cull by contribution instead of looping all 8 blindly
+                if (dot(radiance, vec3(1.0)) * fog.density * fog.lightMul < fog.minContrib)
+                    continue;
+                float dist = sqrt(d2);
+                vec3 Ldir = Ld / max(dist, 1e-4);
+                const vec2 j1 = hash2(vec3(id, float(i) + 7.31) - fog.frame);
+                inscat += radiance * fog.lightMul * hg(dot(wtoCam, Ldir), fog.g) *
+                          pointVis(Ldir, dist, li, k, j1);
+            }
+        inscat += ambRad; // dome light arrives from every direction: isotropic phase, so no HG term
+        L += T * sigmaS * inscat * thick;
+        T *= exp(-sigmaT * thick);
+        imageStore(fogOut, ivec3(id, i), vec4(min(L, vec3(1e4)), T)); // fp16 target: keep it finite
+    }
+}

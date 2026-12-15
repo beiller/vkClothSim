@@ -2,6 +2,8 @@
 
 #include "assets.hpp"
 #include "ecs.hpp"
+#include "fog_inject_spv.hpp"
+#include "fog_upsample_spv.hpp"
 #include "mesh_frag_spv.hpp"
 #include "mesh_vert_spv.hpp"
 #include "sss_blur_spv.hpp"
@@ -77,6 +79,7 @@ std::vector<VkDescriptorSetLayoutBinding> tonemapBinds() {
     return {
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
         {1, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT},
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT}, // volumetric fog
     };
 }
 
@@ -139,6 +142,7 @@ void Renderer::init(VkApp& app, int nInstances, const Mat4& viewProj) {
     rebuildTonemapSet(app);
     initShadow(app);
     initSunShadow();
+    initFog(app); // after the shadow passes: its sets bind their sample views
 }
 
 
@@ -630,6 +634,8 @@ void Renderer::writeViewUbo(const CameraView& cv, float envIntensity, VkExtent2D
     ViewUbo u{};
     std::memcpy(u.viewProj, &cv.viewProj, 64);
     std::memcpy(u.view, &cv.view, 64);
+    const Mat4 invV = glm::inverse(cv.view); // shaders that reconstruct world positions from view space need
+    std::memcpy(u.invView, &invV, 64);       // the inverse; cv.view maps world -> view
     u.camPos[0] = cv.pos.x;
     u.camPos[1] = cv.pos.y;
     u.camPos[2] = cv.pos.z;
@@ -796,22 +802,24 @@ void Renderer::renderTransparentPass(VkCommandBuffer cmd, VkApp& app, const V3& 
     vkCmdEndRenderPass(cmd);
 }
 
+// The depth copy is a frame step of its own (called from renderSceneBuffers): the SSS blur, the glass refraction
+// and the fog passes all read it, and gating it on any one of them leaves the others reading stale depth.
+void Renderer::copySceneDepth(VkCommandBuffer cmd, VkApp& app) {
+    const VkExtent2D ext = app.renderExtent();
+    VkImageCopy ic{};
+    ic.srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
+    ic.srcOffset = {0, 0, 0};
+    ic.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    ic.dstOffset = {0, 0, 0};
+    ic.extent = {(uint32_t)ext.width, (uint32_t)ext.height, 1};
+    vkCmdCopyImage(cmd, app.depthImage(), VK_IMAGE_LAYOUT_GENERAL, app.depthCopyImage(), VK_IMAGE_LAYOUT_GENERAL, 1,
+                   &ic);
+    vkImgBarrier(cmd, app.depthCopyImage(), VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
+                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, 1);
+}
+
 void Renderer::renderSssBlur(VkCommandBuffer cmd, VkApp& app, const CameraView& cv) {
     const VkExtent2D ext = app.renderExtent();
-    if (m_hasGlass || m_hasSss) {
-        VkImageCopy ic{};
-        ic.srcSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 0, 1};
-        ic.srcOffset = {0, 0, 0};
-        ic.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        ic.dstOffset = {0, 0, 0};
-        ic.extent = {(uint32_t)ext.width, (uint32_t)ext.height, 1};
-        vkCmdCopyImage(cmd, app.depthImage(), VK_IMAGE_LAYOUT_GENERAL, app.depthCopyImage(),
-                       VK_IMAGE_LAYOUT_GENERAL, 1, &ic);
-        if (m_hasSss)
-            vkImgBarrier(cmd, app.depthCopyImage(), VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
-                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_WRITE_BIT,
-                      VK_ACCESS_SHADER_READ_BIT, 1);
-    }
     if (!m_hasSss)
         return;
     SssPc pc{};
@@ -839,7 +847,7 @@ void Renderer::renderSceneBuffers(VkCommandBuffer cmd, VkApp& app, const float b
     const VkExtent2D ext = app.renderExtent();
     const uint32_t mips = app.sceneColorMips();
     renderOpaquePass(cmd, app, bg);
-    const bool needRead = m_hasSss || m_hasGlass;
+    const bool needRead = m_hasSss || m_hasGlass || m_hasFog; // all three read the depth copy
     if (needRead) {
         const VkImageLayout scNew = m_hasSss ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         const VkAccessFlags scDst = m_hasSss ? (VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT)
@@ -869,6 +877,10 @@ void Renderer::renderSceneBuffers(VkCommandBuffer cmd, VkApp& app, const float b
         vkImgBarrier(cmd, app.depthCopyImage(), VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
                      VK_IMAGE_LAYOUT_GENERAL, 0, VK_ACCESS_TRANSFER_WRITE_BIT, 1);
     }
+    // depth copy while the depth buffer is still in GENERAL; every reader below (SSS blur, glass refraction,
+    // fog) samples the copy, which stays read-only for the rest of the frame
+    if (needRead)
+        copySceneDepth(cmd, app);
     if (m_hasSss && mips > 1)
         for (uint32_t mip = 1; mip < mips; ++mip) {
             const int sw = std::max(1, (int)(ext.width >> (mip - 1)));
@@ -944,16 +956,20 @@ void Renderer::renderSceneBuffers(VkCommandBuffer cmd, VkApp& app, const float b
                    VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_ACCESS_SHADER_READ_BIT,
                    VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT, 1);
     if (m_hasGlass) {
-        vkImgBarrier(cmd, app.depthCopyImage(), VK_IMAGE_ASPECT_COLOR_BIT,
-                   m_hasSss ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL,
-                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                   m_hasSss ? VK_ACCESS_SHADER_READ_BIT : VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT,
-                   VK_ACCESS_SHADER_READ_BIT, 1);
+        // the depth copy is already SHADER_READ_ONLY (copySceneDepth); only sceneColor still needs the flip
         vkImgBarrier(cmd, app.sceneColorImage(), VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_TRANSFER_READ_BIT,
                    VK_ACCESS_SHADER_READ_BIT, mips);
     }
     renderTransparentPass(cmd, app, cv.pos);
+    // Fog last: it filters everything the frame produced (opaque and transparent) on its way to the tonemap,
+    // which composites rgb * transmittance + in-scatter.
+    if (m_hasFog) {
+        const auto tFog = std::chrono::steady_clock::now();
+        renderFog(cmd, app);
+        if (profOn)
+            prof.fog += msBetween(tFog, std::chrono::steady_clock::now());
+    }
 }
 
 void Renderer::ensureSceneSamplers(VkApp& app) {
@@ -1005,6 +1021,27 @@ void Renderer::updateSceneSamplers(VkApp& app) {
     w.image(m_sssSet[1], 5, weightSam);
     w.image(m_sssSet[0], 6, postSam);
     w.image(m_sssSet[1], 6, postSam);
+    // Fog sets: skipped until the targets exist (a descriptor cannot hold a null view). ensureFogTargets calls
+    // back into this function the moment they are created.
+    if (m_fogInjSet[0] != VK_NULL_HANDLE && m_fogVolView != VK_NULL_HANDLE && m_fogImgView != VK_NULL_HANDLE) {
+        const VkDescriptorImageInfo volStore{VK_NULL_HANDLE, m_fogVolView, VK_IMAGE_LAYOUT_GENERAL};
+        const VkDescriptorImageInfo volSam{m_fogVolSampler, m_fogVolView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+        const VkDescriptorImageInfo imgStore{VK_NULL_HANDLE, m_fogImgView, VK_IMAGE_LAYOUT_GENERAL};
+        for (int s = 0; s < kRing; ++s) {
+            w.image(m_fogInjSet[s], 2, dcopySam);
+            w.buffer(m_fogInjSet[s], 3, {m_vpUbuf[s], 0, sizeof(ViewUbo)});
+            w.image(m_fogInjSet[s], 12, m_shadowInfo);
+            w.buffer(m_fogInjSet[s], 13, {m_lightsUbuf[s], 0, sizeof(LightsUbo)});
+            w.image(m_fogInjSet[s], 17, m_sunShadowInfo);
+            w.buffer(m_fogInjSet[s], 18, {m_sunUbuf[s], 0, sizeof(SunUbo)});
+            w.image(m_fogInjSet[s], 20, volStore, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+            w.image(m_fogInjSet[s], 23, m_envIrrInfo);
+            w.image(m_fogUpSet[s], 2, dcopySam);
+            w.buffer(m_fogUpSet[s], 3, {m_vpUbuf[s], 0, sizeof(ViewUbo)});
+            w.image(m_fogUpSet[s], 21, volSam);
+            w.image(m_fogUpSet[s], 22, imgStore, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE);
+        }
+    }
     w.update(m_dev);
     const VkDescriptorImageInfo neutral{m_texSampler, m_white.view, VK_IMAGE_LAYOUT_GENERAL};
     WriteDescs wi;
@@ -1059,6 +1096,142 @@ void Renderer::releaseSss() {
     m_sceneColorSampler = m_depthCopySampler = VK_NULL_HANDLE;
 }
 
+void Renderer::initFog(VkApp& app) {
+    const std::vector<VkDescriptorSetLayoutBinding> injBinds = {
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT},  // the depth copy
+        {3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT},         // view UBO (frustum)
+        {12, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT}, // point-light shadows
+        {13, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT},        // lights
+        {17, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT}, // cascaded sun shadow
+        {18, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT},         // sun (dir, color, splits)
+        {20, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT},          // froxel volume
+        {23, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT},  // env irradiance (dome)
+    };
+    const std::vector<VkDescriptorSetLayoutBinding> upBinds = {
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT},
+        {3, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT},
+        {21, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT}, // froxel volume
+        {22, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT},          // screen fog target
+    };
+    makeComputePass(fog_inject_spv, fog_inject_spv_len / 4, injBinds, sizeof(FogPc), m_fogInj, kRing);
+    makeComputePass(fog_upsample_spv, fog_upsample_spv_len / 4, upBinds, sizeof(FogPc), m_fogUp, kRing);
+    // One set per ring slot: both passes bind the per-slot view/lights/sun UBOs. makeComputePass took slot 0.
+    m_fogInjSet[0] = m_fogInj.set;
+    m_fogUpSet[0] = m_fogUp.set;
+    for (int s = 1; s < kRing; ++s) {
+        VkDescriptorSetAllocateInfo sa{};
+        sa.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        sa.descriptorPool = m_fogInj.pool;
+        sa.descriptorSetCount = 1;
+        sa.pSetLayouts = &m_fogInj.dsl;
+        VK(vkAllocateDescriptorSets(m_dev, &sa, &m_fogInjSet[s]));
+        sa.descriptorPool = m_fogUp.pool;
+        sa.pSetLayouts = &m_fogUp.dsl;
+        VK(vkAllocateDescriptorSets(m_dev, &sa, &m_fogUpSet[s]));
+    }
+    vkMakeSamplerEx(m_dev, m_pdev, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, false,
+                    0.0f, 1.0f, m_fogVolSampler);
+    vkMakeSamplerEx(m_dev, m_pdev, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, false,
+                    0.0f, 1.0f, m_fogImgSampler);
+    updateSceneSamplers(app); // writes the fog sets alongside the scene ones
+}
+
+void Renderer::releaseFog() {
+    if (m_app)
+        m_app->waitAll(); // in-flight frames may still sample the views and use the sets
+    freeFogTargets();
+    for (VkSampler s : {m_fogVolSampler, m_fogImgSampler})
+        vkFree(m_dev, &s, vkDestroySampler);
+    m_fogVolSampler = m_fogImgSampler = VK_NULL_HANDLE;
+    for (EnvPass* p : {&m_fogInj, &m_fogUp}) {
+        vkFree(m_dev, &p->pool, vkDestroyDescriptorPool);
+        vkFree(m_dev, &p->dsl, vkDestroyDescriptorSetLayout);
+        vkFree(m_dev, &p->pl, vkDestroyPipelineLayout);
+        vkFree(m_dev, &p->pipe, vkDestroyPipeline);
+    }
+    for (int s = 0; s < kRing; ++s)
+        m_fogInjSet[s] = m_fogUpSet[s] = VK_NULL_HANDLE;
+}
+
+// Both fog targets live and die together: freeing them clears the views, which is what makes ensureFogTargets
+// recreate them (and what tells the tonemap set its bound view is gone).
+void Renderer::freeFogTargets() {
+    vkFreeImage2D(m_dev, m_fogVol, m_fogVolMem, m_fogVolView);
+    vkFreeImage2D(m_dev, m_fogImg, m_fogImgMem, m_fogImgView);
+    m_fogVol = m_fogImg = VK_NULL_HANDLE;
+    m_fogVolMem = m_fogImgMem = VK_NULL_HANDLE;
+    m_fogVolView = m_fogImgView = VK_NULL_HANDLE;
+    m_fogGridW = m_fogGridH = m_fogImgW = m_fogImgH = 0;
+}
+
+// The froxel grid and its screen target are scene-sized, so they follow renderExtent. Recreated only on a
+// change (resize or a fogResolutionScale change), which is rare enough to pay a waitAll for.
+void Renderer::ensureFogTargets(VkCommandBuffer cmd, VkApp& app) {
+    const VkExtent2D ext = app.renderExtent();
+    const int rs = std::clamp((int)std::lroundf(m_fogResScale), 1, 8);
+    const uint32_t gw = std::max(1u, (ext.width + (uint32_t)rs - 1) / (uint32_t)rs);
+    const uint32_t gh = std::max(1u, (ext.height + (uint32_t)rs - 1) / (uint32_t)rs);
+    if (m_fogVolView != VK_NULL_HANDLE && gw == m_fogGridW && gh == m_fogGridH && ext.width == m_fogImgW &&
+        ext.height == m_fogImgH)
+        return;
+    if (m_app)
+        m_app->waitAll();
+    freeFogTargets();
+    const VkImageUsageFlags use = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+    vkMakeImage3D(m_dev, m_pdev, gw, gh, kFogSlices, VK_FORMAT_R16G16B16A16_SFLOAT, use, m_fogVol, m_fogVolMem,
+                  m_fogVolView);
+    vkMakeImage2DFmt(m_dev, m_pdev, ext.width, ext.height, VK_FORMAT_R16G16B16A16_SFLOAT, use, m_fogImg, m_fogImgMem,
+                     m_fogImgView);
+    m_fogGridW = gw;
+    m_fogGridH = gh;
+    m_fogImgW = ext.width;
+    m_fogImgH = ext.height;
+    // Both start UNDEFINED. Park them in SHADER_READ_ONLY, the layout renderFog expects at frame start: each
+    // pass flips its target to GENERAL, writes, and flips it back.
+    for (VkImage img : {m_fogVol, m_fogImg})
+        vkImgBarrier(cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
+                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, VK_ACCESS_SHADER_READ_BIT, 1);
+    updateSceneSamplers(app); // the fog sets referenced the views that just went away
+}
+
+void Renderer::renderFog(VkCommandBuffer cmd, VkApp& app) {
+    ensureFogTargets(cmd, app);
+    if (m_fogVolView == VK_NULL_HANDLE || m_fogImgView == VK_NULL_HANDLE)
+        return;
+    const VkExtent2D ext = app.renderExtent();
+    FogPc pc{};
+    pc.gridSize[0] = (float)m_fogGridW;
+    pc.gridSize[1] = (float)m_fogGridH;
+    pc.gridZ = (float)kFogSlices;
+    pc.resScale = (float)ext.width / (float)m_fogGridW; // the upsample's UV step per froxel
+    pc.density = m_fogDensity;
+    pc.albedo[0] = m_fogAlbedo[0];
+    pc.albedo[1] = m_fogAlbedo[1];
+    pc.albedo[2] = m_fogAlbedo[2];
+    pc.g = m_fogG;
+    pc.sunMul = m_fogSunMul;
+    pc.lightMul = m_fogLightMul;
+    pc.frame = float(m_fogFrame++ % 1024u) * 0.75487766f; // golden-ratio offsets: no repeating stipple
+    pc.minContrib = 1e-4f;
+    pc.ambient = m_fogAmbient;
+    vkImgBarrier(cmd, m_fogVol, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                 VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, 1);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_fogInj.pipe);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_fogInj.pl, 0, 1, &m_fogInjSet[m_slot], 0, nullptr);
+    vkCmdPushConstants(cmd, m_fogInj.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(FogPc), &pc);
+    vkCmdDispatch(cmd, (m_fogGridW + 7) / 8, (m_fogGridH + 7) / 8, 1);
+    vkImgBarrier(cmd, m_fogVol, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
+                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, 1);
+    vkImgBarrier(cmd, m_fogImg, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                 VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT, 1);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_fogUp.pipe);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, m_fogUp.pl, 0, 1, &m_fogUpSet[m_slot], 0, nullptr);
+    vkCmdPushConstants(cmd, m_fogUp.pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(FogPc), &pc);
+    vkCmdDispatch(cmd, (ext.width + 7) / 8, (ext.height + 7) / 8, 1);
+    vkImgBarrier(cmd, m_fogImg, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL,
+                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, 1);
+}
+
 void Renderer::hdrBarrier(VkCommandBuffer cmd, VkApp& app) {
     vkImgBarrier(cmd, app.hdrImage(), VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
@@ -1078,7 +1251,7 @@ static float tonemapLsb(VkFormat f) {
 }
 
 void Renderer::writeTonemapUbo(float ox, float oy, float sx, float sy, float lsb) {
-    const float tm[8] = {ox, oy, sx, sy, m_exposure, lsb, 0.0f, 0.0f};
+    const float tm[8] = {ox, oy, sx, sy, m_exposure, lsb, m_hasFog ? 1.0f : 0.0f, 0.0f};
     vkWriteBuffer(m_dev, m_tmMem[m_slot], tm, 32);
 }
 
@@ -1168,24 +1341,42 @@ void Renderer::rebuildTonemapSet(VkApp& app) {
     sai.pSetLayouts = layouts.data();
     VK(vkAllocateDescriptorSets(m_dev, &sai, sets));
     const VkDescriptorImageInfo ii{app.hdrSampler(), app.hdrView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    // The fog target is white until the first fog frame creates it; tonemap.frag only samples it when
+    // tbo.fogOn is set, which cannot happen before then.
+    const bool fogBound = m_fogImgView != VK_NULL_HANDLE && m_fogImgSampler != VK_NULL_HANDLE;
+    const VkDescriptorImageInfo fi{fogBound ? m_fogImgSampler : m_texSampler, fogBound ? m_fogImgView : m_white.view,
+                                   fogBound ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_GENERAL};
     WriteDescs w;
     for (int s = 0; s < kRing; ++s) {
         m_tmSet[s] = sets[s];
         w.image(sets[s], 0, ii);
         w.buffer(sets[s], 1, {m_tmUbuf[s], 0, 32});
+        w.image(sets[s], 2, fi);
         if (m_xrReady) {
             m_xrSet[s] = sets[kRing + s];
             w.image(sets[kRing + s], 0, ii);
             w.buffer(sets[kRing + s], 1, {m_xrTmUbuf[s], 0, 32});
+            w.image(sets[kRing + s], 2, fi);
         }
     }
     w.update(m_dev);
     m_tmSrcView = app.hdrView();
+    m_tmFogView = fogBound ? m_fogImgView : VK_NULL_HANDLE;
 }
 
 void Renderer::draw(VkCommandBuffer cmd, VkApp& app, uint32_t fb, entt::registry& reg, const RenderSettings& rs) {
     m_exposure = rs.exposure;
     m_sssDepthReject = rs.sssDepthReject;
+    m_hasFog = rs.fogEnable > 0.5f;
+    m_fogDensity = rs.fogDensity;
+    m_fogAlbedo[0] = rs.fogAlbedo[0];
+    m_fogAlbedo[1] = rs.fogAlbedo[1];
+    m_fogAlbedo[2] = rs.fogAlbedo[2];
+    m_fogG = rs.fogG;
+    m_fogResScale = rs.fogResolutionScale;
+    m_fogSunMul = rs.fogSunMul;
+    m_fogLightMul = rs.fogLightMul;
+    m_fogAmbient = rs.fogAmbient;
     const VkExtent2D rend = app.renderExtent();
     const VkExtent2D ext = app.extent();
     syncEnvironments(app, reg);
@@ -1203,7 +1394,7 @@ void Renderer::draw(VkCommandBuffer cmd, VkApp& app, uint32_t fb, entt::registry
     renderSceneBuffers(cmd, app, rs.bgColor, m_camView);
     const auto tTon = std::chrono::steady_clock::now();
     hdrBarrier(cmd, app);
-    if (app.hdrView() != m_tmSrcView)
+    if (app.hdrView() != m_tmSrcView || m_fogImgView != m_tmFogView)
         rebuildTonemapSet(app);
     writeTonemapUbo(0.0f, 0.0f, (float)ext.width, (float)ext.height, tonemapLsb(app.swapchainFormat()));
     drawTonemapRegion(cmd, app, fb, {0, 0, ext.width, ext.height}, true);
@@ -1475,6 +1666,16 @@ void Renderer::drawVr(VkCommandBuffer cmd, VkApp& app, uint32_t fb, entt::regist
                       entt::entity cam, const uint32_t* xrImg, int nXr) {
     m_exposure = rs.exposure;
     m_sssDepthReject = rs.sssDepthReject;
+    m_hasFog = rs.fogEnable > 0.5f;
+    m_fogDensity = rs.fogDensity;
+    m_fogAlbedo[0] = rs.fogAlbedo[0];
+    m_fogAlbedo[1] = rs.fogAlbedo[1];
+    m_fogAlbedo[2] = rs.fogAlbedo[2];
+    m_fogG = rs.fogG;
+    m_fogResScale = rs.fogResolutionScale;
+    m_fogSunMul = rs.fogSunMul;
+    m_fogLightMul = rs.fogLightMul;
+    m_fogAmbient = rs.fogAmbient;
     // The eye passes below CPU-write per-eye UBOs (view/tonemap) between eyes, so each eye must execute on
     // the queue before the next eye's UBO is written: submit everything from here on blocking (legacy
     // semantics). Pre-draw stages recorded earlier this frame (skin/cloth) go on the queue first.
@@ -1507,7 +1708,7 @@ void Renderer::drawVr(VkCommandBuffer cmd, VkApp& app, uint32_t fb, entt::regist
         writeViewUbo(cv, envIntensity(reg), rend, rs.sssCurvScale);
         renderSceneBuffers(cmd, app, rs.bgColor, cv);
         hdrBarrier(cmd, app);
-        if (app.hdrView() != m_tmSrcView)
+        if (app.hdrView() != m_tmSrcView || m_fogImgView != m_tmFogView)
             rebuildTonemapSet(app);
         const VkRect2D r = eyeRegion(v, ext, eye);
         const bool first = eye == 0;
@@ -1559,10 +1760,10 @@ void Renderer::initXrTarget(VkApp& app, VkFormat fmt, int nEyes, const std::vect
 void Renderer::drawXrEye(VkCommandBuffer cmd, VkApp& app, int eye, uint32_t imgIdx, const CameraView&) {
     if (!m_xrReady)
         return;
-    if (app.hdrView() != m_tmSrcView)
+    if (app.hdrView() != m_tmSrcView || m_fogImgView != m_tmFogView)
         rebuildTonemapSet(app);
     const uint32_t w = m_xrExt[eye].width, h = m_xrExt[eye].height;
-    const float tm[8] = {0.0f, 0.0f, (float)w, (float)h, m_exposure, 0.0f, 0.0f, 0.0f};
+    const float tm[8] = {0.0f, 0.0f, (float)w, (float)h, m_exposure, 0.0f, m_hasFog ? 1.0f : 0.0f, 0.0f};
     vkWriteBuffer(m_dev, m_xrTmMem[m_slot], tm, 32);
     VkClearValue clr[1]{};
     clr[0].color = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -1626,6 +1827,7 @@ void Renderer::shutdown() {
     for (auto& t : m_texs)
         vkFreeImage2D(m_dev, t.img, t.mem, t.view);
     releaseSss();
+    releaseFog();
     vkFreeImage2D(m_dev, m_white.img, m_white.mem, m_white.view);
     vkFree(m_dev, &m_texSampler, vkDestroySampler);
     releaseEnv();

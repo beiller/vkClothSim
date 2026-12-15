@@ -1,0 +1,87 @@
+#version 450
+// Froxel -> screen upsample: one RGBA16F texel per scene pixel (RGB = in-scatter, A = transmittance), which
+// the tonemap pass composites as rgb * A + RGB. The froxel grid is bilinearly filtered, but a plain lookup
+// smears fog across geometry silhouettes (a mountain glowing through its own haze), so the four neighbour taps
+// are weighted by how far their scene depth is from the centre's: across an edge only the centre contributes.
+// Background pixels (depth cleared to 1) sample the far field, which is what keeps fog from ending in a visible
+// plane at farP.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(binding = 2) uniform sampler2D depthTex; // the R32 depth copy (GL convention -1..1, cleared to 1)
+layout(binding = 3) uniform UBO {
+    mat4 viewProj;
+    mat4 view;
+    vec3 camPos;
+    float envIntensity;
+    float shadowTexels;
+    vec4 frustum;
+    float zNear;
+    float zFar;
+    vec2 screenSize;
+    vec4 pad2;
+} ubo;
+layout(binding = 21) uniform sampler3D fogTex; // prefix-integrated in-scatter (RGB) + transmittance (A)
+layout(rgba16f, binding = 22) uniform writeonly image2D outImg;
+
+layout(push_constant, std430) uniform FogParams {
+    vec2 gridSize;
+    float gridZ;
+    float resScale;
+    float density;
+    float albR, albG, albB;
+    float g;
+    float sunMul;
+    float lightMul;
+    float frame;
+    float minContrib;
+    float padA, padB, padC;
+} fog;
+
+float linDist(float z) {
+    return (2.0 * ubo.zNear * ubo.zFar) / ((1.0 - z) * ubo.zFar + (1.0 + z) * ubo.zNear);
+}
+
+// view distance -> the volume's normalized Z. Slices are logarithmic (fog_inject), so this is its inverse:
+// slice i spans [zNear*(far/near)^(i/N), ...], and texel centers sit at (i + 0.5)/N.
+float volZ(float d) {
+    float t = fog.gridZ * log(max(d, ubo.zNear) / ubo.zNear) / log(ubo.zFar / ubo.zNear);
+    return clamp((t + 0.5) / fog.gridZ, 0.5 / fog.gridZ, 1.0 - 0.5 / fog.gridZ);
+}
+
+void main() {
+    ivec2 id = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(id, ivec2(ubo.screenSize))))
+        return;
+    vec2 uv = (vec2(id) + 0.5) / ubo.screenSize;
+    const float zb = texture(depthTex, uv).r;
+    const bool bg = zb >= 1.0;
+    const float dC = bg ? ubo.zFar : linDist(zb);
+    // one froxel step in scene UV (the grid is resScale times coarser than the screen)
+    const vec2 st = fog.resScale / ubo.screenSize;
+    const vec2 vz = vec2(volZ(dC));
+    vec4 c = texture(fogTex, vec3(uv, vz.x));
+    vec3 acc = c.rgb * 2.0;
+    float wsum = 2.0, asum = 2.0 * c.a;
+    // Depth rejection at a fraction of the centre's own distance: near fog may not bleed over a distant
+    // silhouette and vice versa. Eight neighbours (axes + diagonals) because rejecting a neighbour is not
+    // free: with four taps an edge that rejects two of them leaves a single froxel to carry the pixel, which
+    // reads as a hard block on the grid. Squared weights bias the blend toward similar depths.
+    const float rej = max(0.15 * dC, 0.02);
+    const vec2 o[8] = vec2[](vec2(st.x, 0.0), vec2(-st.x, 0.0), vec2(0.0, st.y), vec2(0.0, -st.y),
+                             vec2(st.x, st.y), vec2(-st.x, st.y), vec2(st.x, -st.y), vec2(-st.x, -st.y));
+    for (int i = 0; i < 8; ++i) {
+        const float zt = texture(depthTex, uv + o[i]).r;
+        const bool tbg = zt >= 1.0;
+        if (tbg != bg)
+            continue; // across a silhouette: sky and geometry never mix
+        const float dt = tbg ? ubo.zFar : linDist(zt);
+        const float w = clamp(1.0 - abs(dt - dC) / rej, 0.0, 1.0);
+        if (w <= 0.0)
+            continue;
+        vec4 s = texture(fogTex, vec3(uv + o[i], volZ(dt)));
+        acc += s.rgb * (w * w);
+        asum += s.a * (w * w);
+        wsum += w * w;
+    }
+    imageStore(outImg, id, vec4(acc / wsum, asum / wsum));
+}

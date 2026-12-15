@@ -42,6 +42,7 @@ for spec in \
     "shape_cast|20" \
     "scatter_check|10" \
     "transmission_check|5" \
+    "fog_check|5" \
     "anim_raw|80" \
     "anim_gltf|80" \
     "view_check|5" \
@@ -82,6 +83,18 @@ else
     else
         echo "FAIL tex_check (verdict missing or failed; see $log)"
         fail=1
+    fi
+
+    # The volumetric fog passes need a real swapchain. This only checks that the scene loads, both dispatches
+    # record and their targets survive a frame loop; assets/scenes/fog.json is the eyeball case.
+    log="/tmp/vksim_fog.log"
+    ./build/vksim --no-vr --size 320 240 --scene assets/scenes/fog.json --frames 12 > "$log" 2>&1
+    rc=$?
+    if [ "$rc" -ne 0 ] || grep -q "^FAIL \|^3dsim: script " "$log"; then
+        echo "FAIL fog (exit $rc; see $log)"
+        fail=1
+    else
+        echo "PASS fog"
     fi
 fi
 

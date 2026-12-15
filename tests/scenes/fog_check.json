@@ -1,0 +1,12 @@
+{
+    "name": "fog check",
+    "objects": [
+        { "name": "probe", "script": "fog_check" }
+    ],
+    "set": {
+        "settings.RenderSettings.fogEnable": 1,
+        "settings.RenderSettings.fogDensity": 0.05,
+        "settings.RenderSettings.fogG": -0.25,
+        "settings.RenderSettings.fogResolutionScale": 4
+    }
+}

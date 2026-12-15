@@ -2,7 +2,8 @@
 
 layout(location = 0) out vec4 outColor;
 layout(binding = 0) uniform sampler2D hdr;
-layout(binding = 1) uniform TBO { vec4 region; float exposure; float lsb; } tbo;
+layout(binding = 1) uniform TBO { vec4 region; float exposure; float lsb; float fogOn; } tbo;
+layout(binding = 2) uniform sampler2D fogTex; // volumetric fog: RGB in-scatter, A transmittance (fog_upsample)
 
 vec3 aces(vec3 x) {
     const float a = 2.51, b = 0.03, c = 2.43, d = 0.59, e = 0.14;
@@ -15,7 +16,13 @@ vec3 toSrgb(vec3 c) {
 
 void main() {
     vec2 uv = (gl_FragCoord.xy - tbo.region.xy) / tbo.region.zw;
-    vec3 s = toSrgb(aces(texture(hdr, uv).rgb * tbo.exposure));
+    vec3 h = texture(hdr, uv).rgb;
+    if (tbo.fogOn > 0.5) {
+        // a physical filter between the eye and the scene: what survives, plus what the path scattered in
+        vec4 fg = texture(fogTex, uv);
+        h = h * fg.a + fg.rgb;
+    }
+    vec3 s = toSrgb(aces(h * tbo.exposure));
     // ±half-LSB per-pixel dither: breaks up quantization banding in smooth gradients (8-bit output,
     // and 10-bit darks). Independent hash per channel so the steps don't align.
     vec2 p = gl_FragCoord.xy;

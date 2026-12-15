@@ -81,8 +81,8 @@ public:
                 entt::entity cam, const uint32_t* xrImg, int nXr);
 
     struct ProfMs {
-        float ui = 0.0f, shadow = 0.0f, scene = 0.0f, tonemap = 0.0f;
-        void reset() { ui = shadow = scene = tonemap = 0.0f; }
+        float ui = 0.0f, shadow = 0.0f, scene = 0.0f, tonemap = 0.0f, fog = 0.0f;
+        void reset() { ui = shadow = scene = tonemap = fog = 0.0f; }
     };
     ProfMs prof;
     bool profOn = false;
@@ -168,6 +168,15 @@ private:
     static void hdrBarrier(VkCommandBuffer cmd, VkApp& app);
     void initSss(VkApp& app);
     void releaseSss();
+    // Volumetric fog. The depth copy is shared with the SSS/glass passes, so it is a frame step of its own
+    // (copySceneDepth) rather than something buried inside renderSssBlur's glass/SSS gate.
+    static constexpr int kFogSlices = 64;
+    void copySceneDepth(VkCommandBuffer cmd, VkApp& app);
+    void initFog(VkApp& app);
+    void releaseFog();
+    void ensureFogTargets(VkCommandBuffer cmd, VkApp& app);
+    void freeFogTargets();
+    void renderFog(VkCommandBuffer cmd, VkApp& app);
     void writeTonemapUbo(float ox, float oy, float sx, float sy, float lsb);
     void drawTonemapRegion(VkCommandBuffer cmd, VkApp& app, uint32_t fb, const VkRect2D& region, bool clear);
     void ensureNoClearFbs(VkApp& app);
@@ -213,6 +222,7 @@ private:
     VkBuffer m_tmUbuf[kRing] = {};
     VkDeviceMemory m_tmMem[kRing] = {};
     VkImageView m_tmSrcView = VK_NULL_HANDLE;
+    VkImageView m_tmFogView = VK_NULL_HANDLE; // the fog target bound into the tonemap sets (recreated on resize)
 
     static constexpr int kTexChannels = 5;
 
@@ -266,6 +276,20 @@ private:
     bool m_hasSss = false;
     bool m_hasGlass = false;
     bool m_hasTrans = false;
+    // Volumetric fog: the froxel volume (prefix-integrated in-scatter + transmittance) and its full-res
+    // upsample target, both recreated with the scene buffers. Samplers are created once.
+    EnvPass m_fogInj, m_fogUp;
+    VkDescriptorSet m_fogInjSet[kRing] = {}, m_fogUpSet[kRing] = {};
+    VkImage m_fogVol = VK_NULL_HANDLE, m_fogImg = VK_NULL_HANDLE;
+    VkDeviceMemory m_fogVolMem = VK_NULL_HANDLE, m_fogImgMem = VK_NULL_HANDLE;
+    VkImageView m_fogVolView = VK_NULL_HANDLE, m_fogImgView = VK_NULL_HANDLE;
+    VkSampler m_fogVolSampler = VK_NULL_HANDLE, m_fogImgSampler = VK_NULL_HANDLE;
+    uint32_t m_fogGridW = 0, m_fogGridH = 0, m_fogImgW = 0, m_fogImgH = 0;
+    float m_fogDensity = 0.02f, m_fogG = 0.3f, m_fogResScale = 2.0f, m_fogSunMul = 1.0f, m_fogLightMul = 1.0f;
+    float m_fogAmbient = 1.0f;
+    float m_fogAlbedo[3] = {0.80f, 0.85f, 0.90f};
+    bool m_hasFog = false;
+    uint32_t m_fogFrame = 0;
     bool m_samplersDirty = true;
     VkImageView m_hdrView = VK_NULL_HANDLE;
     bool m_hdrFirst = true;

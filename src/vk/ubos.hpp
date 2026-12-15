@@ -40,8 +40,10 @@ struct ViewUbo {
     float screenSize[2];// 184
     float sssCurvScale;
     float pad2[3];      // 196
+    float invView[16]; // 208 world = invView * viewPos; appended last so every shader written before it keeps
+                        // its offsets (a block that does not declare it is simply smaller than the binding)
 };
-static_assert(sizeof(ViewUbo) == 208, "ViewUbo must match the shader std140 layout");
+static_assert(sizeof(ViewUbo) == 272, "ViewUbo must match the shader std140 layout");
 
 struct SssPc {
     float screenSize[2]; // 0
@@ -54,6 +56,24 @@ struct SssPc {
     float depthReject;
 };
 static_assert(sizeof(SssPc) == 36, "SssPc must match the shader std430 layout");
+
+// Volumetric fog: the froxel grid's world footprint comes from the view UBO (frustum tangents + zNear/zFar),
+// so this carries only the grid shape and the scattering parameters. Both passes share it.
+struct FogPc {
+    float gridSize[2];  // 0   froxel grid XY (texels)
+    float gridZ;        // 8   depth slices
+    float resScale;     // 12  scene pixels per froxel edge
+    float density;      // 16  extinction per metre
+    float albedo[3];    // 20  single-scattering albedo (sigmaS = density * albedo)
+    float g;            // 32  HG asymmetry
+    float sunMul;       // 36
+    float lightMul;     // 40
+    float frame;        // 44  jitter decorrelation
+    float minContrib;   // 48  skip a light below this inscatter contribution
+    float ambient;     // 52  dome (skylight) in-scatter scale
+    float pad[2];       // 56
+};
+static_assert(sizeof(FogPc) == 64, "FogPc must match the shader std430 layout");
 
 struct LightGPU {
     float pos[3];

@@ -1042,7 +1042,7 @@ skinning skeleton: name, boneNames string array, joints entity array, placement 
 
 ### RenderSettings
 
-global render settings (emplace on a marker entity): bgColor (vec3), exposure, sssDepthReject, sssCurvScale, renderScale (scene buffer size vs display; >1 supersamples)
+global render settings (emplace on a marker entity): bgColor (vec3), exposure, sssDepthReject, sssCurvScale, renderScale (scene buffer size vs display; >1 supersamples), fog* (volumetric fog, off by default)
 
 | field | type | range | description |
 |---|---|---|---|
@@ -1051,6 +1051,14 @@ global render settings (emplace on a marker entity): bgColor (vec3), exposure, s
 | sssDepthReject | number | [0.0, 8.0] | SSS pass: reject samples whose depth differs by more than this (meters) |
 | sssCurvScale | number | [0.0, 10.0] | SSS pass: curvature scale for the scatter kernel |
 | renderScale | number | [0.25, 2.0] | scene buffer size vs display (1 = native; >1 supersamples) |
+| fogEnable | number | [0.0, 1.0] | volumetric fog: 0 = off (existing scenes unchanged), 1 = on |
+| fogDensity | number | [0.0, 0.2] | volumetric fog: extinction per meter (optical depth 1 at 1/density meters) |
+| fogAlbedo | vec3 |  | volumetric fog: single-scattering albedo (scattering color; low = soot-dark smoke) |
+| fogG | number | [-0.95, 0.95] | volumetric fog: Henyey-Greenstein asymmetry (-1 back / 0 isotropic / +1 forward scattering) |
+| fogResolutionScale | number | [1.0, 8.0] | volumetric fog: scene pixels per froxel edge (2 = half resolution; higher is cheaper) |
+| fogSunMul | number | [0.0, 4.0] | volumetric fog: sun in-scatter scale |
+| fogLightMul | number | [0.0, 4.0] | volumetric fog: point-light in-scatter scale |
+| fogAmbient | number | [0.0, 4.0] | volumetric fog: skylight (irradiance-cube) in-scatter scale; 0 = shaded fog goes black instead of grey |
 
 ### PhysicsSettings
 

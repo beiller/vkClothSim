@@ -221,6 +221,17 @@ float depthToDist(float db) {
     return (2.0 * ubo.zNear * ubo.zFar) / ((1.0 - db) * ubo.zFar + (1.0 + db) * ubo.zNear);
 }
 
+// View-space point -> sceneColor/sceneDepth uv. Same convention as the refraction projection: frustum.xy
+// are the horizontal planes at unit depth and .zw the vertical ones, and the image is Y-flipped. Taking a
+// point rather than a direction is what makes the parallax term appear (a direction alone projects the
+// same way no matter how far the surface it belongs to is).
+vec2 viewToUv(vec3 q) {
+    float tanH = 0.5 * (ubo.frustum.y - ubo.frustum.x);
+    float tanV = 0.5 * (ubo.frustum.z - ubo.frustum.w);
+    return vec2(0.5 + 0.5 * (q.x / -q.z / tanH - (ubo.frustum.x + ubo.frustum.y) / (ubo.frustum.y - ubo.frustum.x)),
+                0.5 - 0.5 * ((q.y / -q.z - 0.5 * (ubo.frustum.z + ubo.frustum.w)) / tanV));
+}
+
 // clip (-1..1 after the viewport flip) + distance -> view space (z = -dist); the signed
 // frustum tangents make this exact for the asymmetric VR eye projections
 vec3 clipToView(vec2 clip, float dist) {
@@ -389,15 +400,11 @@ void main() {
         vec3 straight = normalize(pV);
         float cI = -dot(viewN, straight);
         float cosT2 = 1.0 - eta * eta * (1.0 - cI * cI);
-        // refraction bias: the screen-space approach (sample a flat screen at the refracted uv)
-        // overestimates the apparent displacement for a curved refractor at close range, so the
-        // deviation from the straight ray is scaled down by this factor (1.0 = full physical
-        // Snell; 0.025 shrinks the pixel shift ~40x to match the perceived result)
-        const float refStrength = 0.025;
+        // refraction strength: scales the bend found by the march below (1.0 = the physical offset)
+        const float refStrength = 1.0;
         vec3 refDir;
         if (cosT2 > 0.0) {
-            vec3 refFull = eta * straight + (eta * cI - sqrt(cosT2)) * viewN;
-            refDir = straight + refStrength * (refFull - straight);
+            refDir = eta * straight + (eta * cI - sqrt(cosT2)) * viewN;
         } else {
             refDir = vec3(0.0); // total internal reflection
         }
@@ -406,22 +413,40 @@ void main() {
         float iorF = (modelU.ior - 1.0) / (modelU.ior + 1.0);
         iorF *= iorF;
         vec3 refF = fSchlick(vec3(iorF), NoV);
-        float tanH = 0.5 * (ubo.frustum.y - ubo.frustum.x);
-        float tanV = 0.5 * (ubo.frustum.z - ubo.frustum.w);
-        vec2 refUv = vec2(0.5 + 0.5 * (refDir.x / -refDir.z / tanH -
-                                     (ubo.frustum.x + ubo.frustum.y) / (ubo.frustum.y - ubo.frustum.x)),
-                         0.5 - 0.5 * ((refDir.y / -refDir.z - 0.5 * (ubo.frustum.z + ubo.frustum.w)) / tanV));
-        if (refDir.z < 0.0 && refUv.x >= 0.0 && refUv.x <= 1.0 && refUv.y >= 0.0 && refUv.y <= 1.0) {
-            // the depth is the view-space z of the surface the refUv pixel ray hits; reconstruct
-            // its true view-space position (that pixel's frustum tan — refDir and the pixel ray
-            // only coincide near the screen centre) and test the true signed distance from the
-            // fragment to it along the refraction direction. A 1 cm tolerance absorbs the gap
-            // between the scaled refraction ray and the pixel ray it is projected to (which
-            // widens with ior) without masking the cm-scale cornea-to-content gap.
-            float d = depthToDist(textureLod(sceneDepth, refUv, 0.0).r);
+        // March the refracted ray against sceneDepth and sample the surface it reaches. Projecting the
+        // direction alone (the previous approach) is equivalent to putting the screen one metre behind the
+        // fragment, so the displacement stayed fixed in pixels while the object shrank with distance: a
+        // 24 mm eyeball across the room bent by more than its own diameter and the sample walked off the
+        // silhouette onto the background. Sampling the surface the ray actually arrives at makes the offset
+        // what physics says it is - thickness * tan(deviation) - so it falls off with distance on its own.
+        vec2 straightUv = viewToUv(pV);
+        vec2 refUv = straightUv;
+        float hitD = depthToDist(textureLod(sceneDepth, straightUv, 0.0).r);
+        bool inScreen = refDir.z < 0.0;
+        if (inScreen) {
+            float t = 0.0;
+            for (int i = 0; i < 6; ++i) {
+                vec3 q = pV + refDir * t;
+                vec2 uv = viewToUv(q);
+                if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+                    inScreen = false;
+                    break;
+                }
+                refUv = uv;
+                hitD = depthToDist(textureLod(sceneDepth, uv, 0.0).r);
+                float adv = (hitD + q.z) / -refDir.z; // metres along the ray to that surface
+                if (adv <= 0.002) break;              // arrived: this is the hit
+                t += min(adv, 1.0) * 0.85;            // advance, leaving a margin to step on it
+            }
+        }
+        refUv = mix(straightUv, refUv, refStrength);
+        if (inScreen) {
+            // reconstruct the hit's true view-space position (that pixel's frustum tan - the refracted ray
+            // and the pixel ray only coincide near the screen centre) and keep the transmission only when
+            // the hit is not clearly in front of the fragment.
             vec3 hit = vec3(mix(ubo.frustum.x, ubo.frustum.y, refUv.x),
                            mix(ubo.frustum.z, ubo.frustum.w, refUv.y),
-                           -1.0) * d;
+                           -1.0) * hitD;
             float see = step(-0.01, dot(hit - pV, refDir));
             vec3 refCol = textureLod(sceneColor, refUv, rough * 8.0).rgb;
             trans += (1.0 - refF) * see * (1.0 - metal) * refEnergy * refCol;

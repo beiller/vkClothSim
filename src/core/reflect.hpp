@@ -461,7 +461,7 @@ static const FieldDesc kSkeleton[] = {
     {"meshes", OFF(Skeleton, meshes), FieldKind::EntArr},
 };
 /// RenderSettings | global render settings (emplace on a marker entity): bgColor (vec3), exposure, sssDepthReject,
-/// sssCurvScale, renderScale (scene buffer size vs display; >1 supersamples)
+/// sssCurvScale, renderScale (scene buffer size vs display; >1 supersamples), fog* (volumetric fog, off by default)
 static const FieldDesc kRenderSettings[] = {
     /// clear color when no environment is set
     {"bgColor", OFF(RenderSettings, bgColor), FieldKind::Color},
@@ -473,6 +473,22 @@ static const FieldDesc kRenderSettings[] = {
     {"sssCurvScale", OFF(RenderSettings, sssCurvScale), FieldKind::SliderF, 0.0f, 10.0f},
     /// scene buffer size vs display (1 = native; >1 supersamples)
     {"renderScale", OFF(RenderSettings, renderScale), FieldKind::SliderF, 0.25f, 2.0f},
+    /// volumetric fog: 0 = off (existing scenes unchanged), 1 = on
+    {"fogEnable", OFF(RenderSettings, fogEnable), FieldKind::SliderF, 0.0f, 1.0f},
+    /// volumetric fog: extinction per meter (optical depth 1 at 1/density meters)
+    {"fogDensity", OFF(RenderSettings, fogDensity), FieldKind::SliderF, 0.0f, 0.2f},
+    /// volumetric fog: single-scattering albedo (scattering color; low = soot-dark smoke)
+    {"fogAlbedo", OFF(RenderSettings, fogAlbedo), FieldKind::Color},
+    /// volumetric fog: Henyey-Greenstein asymmetry (-1 back / 0 isotropic / +1 forward scattering)
+    {"fogG", OFF(RenderSettings, fogG), FieldKind::SliderF, -0.95f, 0.95f},
+    /// volumetric fog: scene pixels per froxel edge (2 = half resolution; higher is cheaper)
+    {"fogResolutionScale", OFF(RenderSettings, fogResolutionScale), FieldKind::SliderF, 1.0f, 8.0f},
+    /// volumetric fog: sun in-scatter scale
+    {"fogSunMul", OFF(RenderSettings, fogSunMul), FieldKind::SliderF, 0.0f, 4.0f},
+    /// volumetric fog: point-light in-scatter scale
+    {"fogLightMul", OFF(RenderSettings, fogLightMul), FieldKind::SliderF, 0.0f, 4.0f},
+    /// volumetric fog: skylight (irradiance-cube) in-scatter scale; 0 = shaded fog goes black instead of grey
+    {"fogAmbient", OFF(RenderSettings, fogAmbient), FieldKind::SliderF, 0.0f, 4.0f},
 };
 /// PhysicsSettings | global physics solver steps (emplace on a marker entity): velocitySteps/positionSteps
 static const FieldDesc kPhysicsSettings[] = {

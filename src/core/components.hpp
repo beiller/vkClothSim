@@ -216,6 +216,16 @@ struct RenderSettings {
     float sssDepthReject = 2.0f;
     float sssCurvScale = 1.0f;
     float renderScale = 1.0f; // scene buffer size vs display size (window, or headset rect in VR)
+    // Volumetric fog: single-scattering froxel injection, composited in the tonemap pass. Off by default so
+    // existing scenes render exactly as before.
+    float fogEnable = 0.0f;                     // 0/1
+    float fogDensity = 0.02f;                   // extinction per metre (optical depth 1 at 50 m)
+    float fogAlbedo[3] = {0.80f, 0.85f, 0.90f}; // single-scattering albedo (sigmaS = density * albedo)
+    float fogG = 0.3f;                          // HG asymmetry: > 0 forward-scatters, which is what makes sunbeams read
+    float fogResolutionScale = 2.0f;            // scene pixels per froxel edge (XY); higher is cheaper
+    float fogSunMul = 1.0f;                     // sun in-scatter scale
+    float fogLightMul = 1.0f;                   // point-light in-scatter scale
+    float fogAmbient = 1.0f;                    // dome (skylight) in-scatter scale: 0 = shaded fog turns black
 };
 
 struct PhysicsSettings {
