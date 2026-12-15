@@ -80,6 +80,8 @@ Do not edit by hand; re-run the generator after API changes. Every function must
 - [input](#input)
   - [`input.key_down(kb: entity, code: number) -> bool`](#inputkeydownkb-entity-code-number---bool)
   - [`input.mouse_grabbed([b]) -> bool`](#inputmousegrabbedb---bool)
+- [animation](#animation)
+  - [`animation.retarget(srcClip: entity, dstNs: string, hipPosScale?: number, keepWorld?: bool) -> newClipEntity`](#animationretargetsrcclip-entity-dstns-string-hipposscale-number-keepworld-bool---newclipentity)
 - [components (emplace / replace)](#components-emplace--replace)
   - [Transform](#transform)
   - [Bind](#bind)
@@ -463,7 +465,7 @@ the next UI layout order number. Call it once per widget you create and store it
 
 ### `ui.fire_button(url: string)`
 
-call the function named by a "name.LuaScript.fn" URL with no argument - the headless stand-in for a button click or widget change (used by tests).
+call the function named by a "name.LuaScript.fn" URL - the headless stand-in for a button click or widget change (used by tests). The URL may carry one literal argument, "name.LuaScript.fn(3)" or "fn(kind)": it arrives as the first parameter, ahead of the widget entity, so a grid of N buttons needs one function rather than N wrappers that only say which cell was pressed.
 
 ### `ui.theme(o [, canvas])`
 
@@ -498,6 +500,12 @@ true while key `code` (a GLFW key code, e.g. 65 = 'A', 32 = space) is held on th
 ### `input.mouse_grabbed([b]) -> bool`
 
 get/set whether a scene script is actively grabbing a body with the mouse. camera.lua stops LMB orbiting while this is true, so a grab-drag doesn't spin the view.
+
+## animation
+
+### `animation.retarget(srcClip: entity, dstNs: string, hipPosScale?: number, keepWorld?: bool) -> newClipEntity`
+
+bake an external clip into a target rig's namespace: translation tracks are re-anchored from the source bone's rest space onto the target bone's rest (delta x world-scale ratio, Y additionally x the common-joint height ratio), so playback's absolute writes land correctly; rotation and scale pass through unchanged. hipPosScale (default 1) is an artist knob scaling the Hips track's delta for rigs whose collapse depth still reads wrong after the proportion correction. keepWorld (default false) skips the re-anchoring and copies translations verbatim: for a clip authored on the very rig that plays it, the keyframes are already in that rig's bone space and the source file's rest is just another export convention, so re-anchoring onto it moves the character. Tracks whose source or target bone is missing are dropped (warned). Rests are read at call time - run before any animation has written the bones.
 
 ## components (emplace / replace)
 

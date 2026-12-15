@@ -442,8 +442,18 @@ void SceneScript::callUrl(const std::string& url, entt::entity arg) {
     if (url == "demo-window") { w().showDemo = true; return; }
     if (!L)
         return;
+    // A target may carry one literal argument: "game.LuaScript.use_slot(3)". UI grids build these URLs in a loop,
+    // so without this a row of N cells needs N wrapper functions whose only job is to say which cell was pressed.
+    // Digits are a number, anything else the bare word as a string ("use_kind(stamina)" -> "stamina").
+    std::string target = url, lit;
+    bool hasArg = false;
+    if (const size_t open = url.find('('); open != std::string::npos && url.back() == ')') {
+        lit = url.substr(open + 1, url.size() - open - 2);
+        target = url.substr(0, open);
+        hasArg = !lit.empty();
+    }
     std::string name, path, err;
-    if (!parseVarUrl(url, name, path)) {
+    if (!parseVarUrl(target, name, path)) {
         std::fprintf(stderr, "3dsim: bad target url '%s' (expected 'name.LuaScript.fn')\n", url.c_str());
         return;
     }
@@ -459,8 +469,17 @@ void SceneScript::callUrl(const std::string& url, entt::entity arg) {
         std::fprintf(stderr, "3dsim: '%s' is not a function in the script of '%s'\n", path.c_str(), name.c_str());
         return;
     }
+    int nargs = 1;
+    if (hasArg) {
+        const bool numeric = lit.find_first_not_of("0123456789.-+") == std::string::npos;
+        if (numeric)
+            lua_pushnumber(L, std::atof(lit.c_str()));
+        else
+            lua_pushstring(L, lit.c_str());
+        nargs = 2;
+    }
     lua_pushinteger(L, entt::to_integral(arg));
-    if (lua_pcall(L, 1, 0, 0) != LUA_OK)
+    if (lua_pcall(L, nargs, 0, 0) != LUA_OK)
         reportError("target url");
     lua_pop(L, 1);
 }

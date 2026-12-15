@@ -335,6 +335,9 @@ def main():
     tables = parse_tables(SCRIPT_DIR / "lua_host.cpp")  # keys: 'Components', 'Math', ...
 
     order = ["scene", "math", "graphics", "physics", "soft", "ui", "engine", "input"]
+    # A table registered in lua_host but missing here was silently dropped from the docs (that is how animation.*
+    # went undocumented for as long as it has existed), so pick up anything unknown instead of losing it.
+    order += sorted(set(tables.values()) - set(order))
     lines = [
         "# Lua API reference (auto-generated)",
         "",

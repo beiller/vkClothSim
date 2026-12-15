@@ -865,18 +865,22 @@ static int lAnimate(lua_State* L) {
     return 1;
 }
 
-/// animation.retarget(srcClip: entity, dstNs: string, hipPosScale?: number) -> newClipEntity | bake an
-/// external clip into a target rig's namespace: translation tracks are re-anchored from the source bone's
-/// rest space onto the target bone's rest (delta x world-scale ratio, Y additionally x the common-joint
+/// animation.retarget(srcClip: entity, dstNs: string, hipPosScale?: number, keepWorld?: bool) -> newClipEntity
+/// | bake an external clip into a target rig's namespace: translation tracks are re-anchored from the source
+/// bone's rest space onto the target bone's rest (delta x world-scale ratio, Y additionally x the common-joint
 /// height ratio), so playback's absolute writes land correctly; rotation and scale pass through unchanged.
-/// hipPosScale (default 1) is an artist knob scaling the Hips track's delta for rigs whose collapse depth
-/// still reads wrong after the proportion correction. Tracks whose source or target bone is missing are
-/// dropped (warned). Rests are read at call time - run before any animation has written the bones.
+/// hipPosScale (default 1) is an artist knob scaling the Hips track's delta for rigs whose collapse depth still
+/// reads wrong after the proportion correction. keepWorld (default false) skips the re-anchoring and copies
+/// translations verbatim: for a clip authored on the very rig that plays it, the keyframes are already in that
+/// rig's bone space and the source file's rest is just another export convention, so re-anchoring onto it moves
+/// the character. Tracks whose source or target bone is missing are dropped (warned). Rests are read at call
+/// time - run before any animation has written the bones.
 static int lRetarget(lua_State* L) {
     Engine& w = SceneScript::sSelf(L)->w();
     const entt::entity src = luaReadEnt(L, 1);
     const std::string dstNs = luaL_checkstring(L, 2);
     const float hipScale = lua_isnumber(L, 3) ? (float)lua_tonumber(L, 3) : 1.0f;
+    const bool keepWorld = lua_gettop(L) >= 4 && lua_toboolean(L, 4);
     const AnimationClip* c = w.reg.try_get<AnimationClip>(src);
     if (!c)
         return luaL_error(L, "animation.retarget: no AnimationClip on entity");
@@ -906,7 +910,7 @@ static int lRetarget(lua_State* L) {
     // extent; the authored vertical fall is scaled by dstHeight/srcHeight so a collapse lands at
     // proportionally correct height on differently-proportioned rigs. X/Z keep the plain scale ratio.
     float rY = 1.0f;
-    {
+    if (!keepWorld) { // passthrough keeps authored translations, so no proportion correction either
         float srcMin = 1e9f, srcMax = -1e9f, dstMin = 1e9f, dstMax = -1e9f;
         for (const std::string& url : c->targets) {
             const size_t lastDot = url.rfind('.');
@@ -996,7 +1000,7 @@ static int lRetarget(lua_State* L) {
 
         float k = 1.0f;
         V3 srcRest{}, dstRest{};
-        if (field == "pos") {
+        if (field == "pos" && !keepWorld) {
             const float ss = worldScale(srcE), ds = worldScale(dstE);
             if (ds > 1e-6f)
                 k = ss / ds; // equalize world-space motion across rigs with different root scales
@@ -1009,7 +1013,7 @@ static int lRetarget(lua_State* L) {
         out.interps.push_back(i < c->interps.size() ? c->interps[i] : 0.0f);
         out.widths.push_back((uint8_t)wdt);
         out.times.insert(out.times.end(), c->times.begin() + (long)start, c->times.begin() + (long)stop);
-        if (field == "pos") {
+        if (field == "pos" && !keepWorld) {
             const bool isHip = bone.size() >= 4 && bone.compare(bone.size() - 4, 4, "Hips") == 0;
             for (size_t kk = start; kk < stop; ++kk)
                 for (int comp = 0; comp < 3; ++comp) {
@@ -1021,13 +1025,13 @@ static int lRetarget(lua_State* L) {
                 }
         } else {
             out.values.insert(out.values.end(), c->values.begin() + (long)vOff,
-                             c->values.begin() + (long)(vOff + nKeys * wdt));
+                              c->values.begin() + (long)(vOff + nKeys * wdt));
         }
         if (!c->tangents.empty()) {
             const size_t avail = srcTan + tanSeg <= c->tangents.size() ? tanSeg : 0;
             for (size_t t = 0; t < avail; ++t) {
                 const float v = c->tangents[srcTan + t];
-                if (field != "pos") {
+                if (field != "pos" || keepWorld) {
                     out.tangents.push_back(v);
                 } else {
                     // derivatives scale with the offset factor; Y also carries the proportion correction

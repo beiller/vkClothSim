@@ -68,6 +68,26 @@ do
     fi
 done
 
+# The capture pair runs the real game, and adventure1 requires its modules by bare name - so this one runs against
+# the game's own scenes-dir rather than tests/scenes. Its dev hook (ADVENTURE1_DEBUG_CAPTURE) takes enemy 1 down at
+# frame 200 and captures it at 420; the probe asserts the schedule length (~36 s of passes plus the 10 s hold), the
+# despawn, that the face bones the clip writes are handed back, and that a downed enemy never captured just stays
+# where it fell, then runs off the field once the pair lets go. ~3100 frames is ~52 s of virtual time, enough for
+# the schedule and the exit run to finish on their own.
+log="/tmp/vksim_capture_check.log"
+ADVENTURE1_DEBUG_CAPTURE=200 ./build/vksim --headless --scenes-dir assets/local/adventure1 \
+    --scene capture_check --frames 3100 > "$log" 2>&1
+rc=$?
+if [ "$rc" -ne 0 ]; then
+    echo "FAIL capture_check (exit $rc; see $log)"
+    fail=1
+elif grep -q "^TTEST pass=[1-9][0-9]* fail=0$" "$log" && ! grep -q "^FAIL \|^3dsim: script " "$log"; then
+    echo "PASS capture_check"
+else
+    echo "FAIL capture_check (verdict missing or failed; see $log)"
+    fail=1
+fi
+
 # graphics-required scene (windowed; needs a display)
 if [ -z "$DISPLAY" ] && [ -z "$WAYLAND_DISPLAY" ]; then
     echo "SKIP tex_check (no display)"

@@ -65,6 +65,8 @@ function section(parent, label)
     return widget(parent, "UISection", { label = label, collapsible = false })
 end
 
+-- action is a "name.LuaScript.fn" URL, optionally with one literal argument: "game.LuaScript.use_slot(3)" (digits
+-- pass as a number, anything else as the bare word) - see ui.fire_button. The widget entity always arrives last.
 function button(parent, label, action, icon)
     return widget(parent, "UIButton", { label = label, target_url = action, icon = icon })
 end
