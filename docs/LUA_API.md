@@ -21,6 +21,7 @@ Do not edit by hand; re-run the generator after API changes. Every function must
   - [`scene.shapes(e: entity|string) -> table`](#sceneshapese-entitystring---table)
   - [`scene.link_mesh(skel: entity|string, mesh: entity|string)`](#scenelinkmeshskel-entitystring-mesh-entitystring)
   - [`scene.spawn(tbl: table, parent?: entity|string) -> table`](#scenespawntbl-table-parent-entitystring---table)
+  - [`scene.instance(geom: entity|string, opts: table) -> entity`](#sceneinstancegeom-entitystring-opts-table---entity)
   - [`scene.get_entity(name: string) -> entity|nil`](#scenegetentityname-string---entitynil)
   - [`scene.get_script(target: string|entity) -> table|nil`](#scenegetscripttarget-stringentity---tablenil)
   - [`scene.name(e: entity) -> string|nil`](#scenenamee-entity---stringnil)
@@ -224,6 +225,10 @@ local e = scene.spawn({
 })
 print(e.body)  -- the rigid-body entity
 ```
+
+### `scene.instance(geom: entity|string, opts: table) -> entity`
+
+draw opts.poses copies of geometry `geom` in ONE draw call; returns the entity that owns them. opts = { poses = 10 floats per instance (x,y,z, qx,qy,qz,qw, sx,sy,sz), material? = entity|string, pos?/quat?/scale? = one Transform shared by the whole group (poses are relative to it), noShadow? = false, name? }. Instances are visual only: they carry no entity of their own, so they collide with nothing, run no script and cannot be picked - use real entities for anything with behaviour.
 
 ### `scene.get_entity(name: string) -> entity|nil`
 

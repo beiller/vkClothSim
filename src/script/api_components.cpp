@@ -990,6 +990,67 @@ static int lAddChild(lua_State* L) {
     return 0;
 }
 
+/// scene.instance(geom: entity|string, opts: table) -> entity | draw opts.poses copies of geometry `geom` in ONE draw
+/// call; returns the entity that owns them. opts = { poses = 10 floats per instance (x,y,z, qx,qy,qz,qw, sx,sy,sz),
+/// material? = entity|string, pos?/quat?/scale? = one Transform shared by the whole group (poses are relative to it),
+/// noShadow? = false, name? }. Instances are visual only: they carry no entity of their own, so they collide with
+/// nothing, run no script and cannot be picked - use real entities for anything with behaviour.
+static int lInstance(lua_State* L) {
+    Engine& w = SceneScript::sSelf(L)->w();
+    // lua_isstring() is true for numbers, so the type tag is the only safe test (see readCompFields)
+    const entt::entity geom =
+        lua_type(L, 1) == LUA_TSTRING ? findNamedEntity(w.reg, lua_tostring(L, 1)) : luaReadEnt(L, 1);
+    if (!w.reg.try_get<Geometry>(geom))
+        return luaL_error(L, "scene.instance: geometry entity has no Geometry component");
+    luaL_checktype(L, 2, LUA_TTABLE);
+    const int opts = lua_absindex(L, 2);
+    std::string err;
+    std::vector<float> poses;
+    lua_getfield(L, opts, "poses");
+    const bool ok = luaReadNumArray<float>(L, lua_absindex(L, -1), poses, err);
+    lua_pop(L, 1);
+    if (!ok || poses.empty() || poses.size() % 10 != 0)
+        return luaL_error(L, "scene.instance: poses must be a multiple of 10 floats (pos, quat, scale): %s",
+                          err.c_str());
+
+    const entt::entity e = w.reg.create();
+    Transform t;
+    lua_getfield(L, opts, "pos");
+    t.pos = luaReadV3(L, -1);
+    lua_pop(L, 1);
+    lua_getfield(L, opts, "quat");
+    if (lua_istable(L, -1))
+        t.quat = luaReadQuat(L, -1);
+    lua_pop(L, 1);
+    lua_getfield(L, opts, "scale");
+    t.scale = luaReadV3(L, -1, {1, 1, 1});
+    lua_pop(L, 1);
+    w.reg.emplace<Transform>(e, t);
+
+    lua_getfield(L, opts, "noShadow");
+    const bool noShadow = lua_isnil(L, -1) ? false : lua_toboolean(L, -1) != 0;
+    lua_pop(L, 1);
+    w.reg.emplace<Renderable>(e, geom, noShadow);
+
+    lua_getfield(L, opts, "material");
+    const entt::entity mat = lua_isnil(L, -1)
+                                 ? entt::null
+                                 : (lua_type(L, -1) == LUA_TSTRING ? findNamedEntity(w.reg, lua_tostring(L, -1))
+                                                                   : luaReadEnt(L, lua_absindex(L, -1)));
+    lua_pop(L, 1);
+    if (mat != entt::null)
+        w.reg.emplace<MaterialRef>(e, mat);
+
+    lua_getfield(L, opts, "name");
+    if (lua_isstring(L, -1))
+        setName(w.reg, e, lua_tostring(L, -1));
+    lua_pop(L, 1);
+
+    w.reg.emplace<Instances>(e, std::move(poses));
+    luaPushEnt(L, e);
+    return 1;
+}
+
 void luaRegisterComponents(lua_State* L, SceneScript* host) {
     reg(L, host, "entity", lEntity);
     reg(L, host, "emplace", lCompEmplace);
@@ -1004,6 +1065,7 @@ void luaRegisterComponents(lua_State* L, SceneScript* host) {
     reg(L, host, "shapes", lShapes);
     reg(L, host, "link_mesh", lLinkMesh);
     reg(L, host, "spawn", lSpawn);
+    reg(L, host, "instance", lInstance);
     reg(L, host, "get_entity", lFind);
     reg(L, host, "get_script", lGetScript);
     reg(L, host, "name", lName);

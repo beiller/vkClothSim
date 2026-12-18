@@ -81,8 +81,12 @@ public:
                 entt::entity cam, const uint32_t* xrImg, int nXr);
 
     struct ProfMs {
-        float ui = 0.0f, shadow = 0.0f, scene = 0.0f, tonemap = 0.0f, fog = 0.0f;
-        void reset() { ui = shadow = scene = tonemap = fog = 0.0f; }
+        // rec* are CPU command-recording times (stopwatches around the recording calls). The GPU-side numbers are
+        // in VkApp::gpu, from timestamp queries. draws/insts/shadowDraws/shadowInsts are the last drawn frame's
+        // counts: scene passes and shadow passes separately.
+        float recUi = 0.0f, recShadow = 0.0f, recScene = 0.0f, recTonemap = 0.0f;
+        int draws = 0, insts = 0, shadowDraws = 0, shadowInsts = 0;
+        void reset() { recUi = recShadow = recScene = recTonemap = 0.0f; }
     };
     ProfMs prof;
     bool profOn = false;
@@ -95,6 +99,8 @@ private:
     int m_shotFrame = -1;
     uint32_t m_shotSeen = 0;
     std::string m_shotPath;
+    int m_cntDraws = 0, m_cntInsts = 0;             // this frame's scene-pass draws / instances
+    int m_cntShadowDraws = 0, m_cntShadowInsts = 0; // this frame's shadow-pass draws / instances
     void releaseUi();
     void freeUiTarget(entt::entity e);
     void onUiCanvasDestroyed(entt::registry&, entt::entity e);
@@ -128,6 +134,18 @@ private:
         bool dead = false;
         VkBuffer modelUbuf[kRing] = {};
         VkDeviceMemory modelMem[kRing] = {};
+        // Per-instance model matrices (std430 mat4 array, binding 19). A plain renderable is one instance holding its
+        // own world transform, so every draw goes through this buffer and gl_InstanceIndex needs no special case.
+        VkBuffer instBuf[kRing] = {};
+        VkDeviceMemory instMem[kRing] = {};
+        uint32_t instCount = 1;                // instances to draw this frame
+        uint32_t instCap = 1;                  // mat4 slots allocated in instBuf
+        uint32_t poseVer = 0;                  // bumped whenever the CPU-side poses or the group transform change
+        int32_t slotVer[kRing] = {-1, -1, -1}; // poseVer each ring slot's instBuf was last written with
+        std::vector<float> lastPoses;          // the poses uploaded as of poseVer, for change detection
+        Mat4 lastGroup{1.0f};                  // the group world transform those poses were composed against
+        bool staged = false;                   // stage holds a first upload yet
+        std::vector<Mat4> stage;               // scratch: world-composed matrices, one per instance
         VkDescriptorSet set[kRing] = {};
         VkDescriptorSet setTrans[kRing] = {};
         int tex[5] = {-2, -2, -2, -2, -2};
@@ -145,8 +163,13 @@ private:
         VkDescriptorSet set = VK_NULL_HANDLE;
     };
 
-    static void drawInstance(VkCommandBuffer cmd, VkPipelineLayout pl, const GpuMesh& g, VkDescriptorSet set);
+    void drawInstance(VkCommandBuffer cmd, VkPipelineLayout pl, const GpuMesh& g, VkDescriptorSet set,
+                      uint32_t nInstances);
     int allocInstance(int geom);
+    // Compose this draw item's instance matrices (group world transform x each Instances pose; one identity-ish
+    // matrix when the entity has no Instances) and upload them to the current ring slot. Cheap when nothing changed:
+    // the poses are compared against what is already uploaded, and each ring slot remembers its own version.
+    void writeInstances(int inst, const Mat4& groupWorld, const Instances* insts);
     void queueFreeInst(int inst);
     int geomFor(entt::entity g, const entt::registry& reg);
     void onRenderableDestroyed(entt::registry&, entt::entity e);

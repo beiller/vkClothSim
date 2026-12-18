@@ -304,6 +304,13 @@ struct Renderable {
     explicit Renderable(entt::entity g, bool ns = false) : geom(g), noShadow(ns) {}
 };
 
+// N copies of this entity's geometry + material in one draw call: `poses` is 10 floats per instance
+// (x,y,z, qx,qy,qz,qw, sx,sy,sz), each composed onto the entity's own WorldTransform. Visual only - an
+// instance has no entity of its own, so nothing here collides, animates or runs a script.
+struct Instances {
+    std::vector<float> poses;
+};
+
 struct Geometry {
     Mesh mesh;
 };

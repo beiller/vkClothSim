@@ -69,6 +69,7 @@ static std::span<const CompReg> comps() {
         CMP(ControllerInput),
         CMP(MouseInput),
         CMP(Renderable),
+        CMP(Instances),
         CMP(Texture),
         CMPV(Geometry, validateGeometry),
         CMPV(Skeleton, bindSkeleton),

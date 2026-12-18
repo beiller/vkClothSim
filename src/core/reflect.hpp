@@ -432,6 +432,12 @@ static const FieldDesc kRenderable[] = {
     /// false hides the mesh without removing the component
     {"visible", OFF(Renderable, visible), FieldKind::Checkbox},
 };
+/// Instances | N copies of this entity's geometry + material drawn in one call (visual only: no per-instance
+/// collider, script or entity). Put it on the same entity as Renderable.
+static const FieldDesc kInstances[] = {
+    /// flat array of 10 floats per instance: x,y,z, qx,qy,qz,qw, sx,sy,sz; composed onto this entity's own Transform
+    {"poses", OFF(Instances, poses), FieldKind::FloatArr},
+};
 /// Texture | texture from a file: `path`, `space` = "linear" or "srgb" (sRGB data is decoded on upload)
 static const FieldDesc kTexture[] = {
     /// image file path (resolved against the assets dir; loaded lazily on first use)
@@ -751,6 +757,7 @@ static const TypeDesc kTypes[] = {
     {"ControllerInput", kControllerInput},
     {"MouseInput", kMouseInput},
     {"Renderable", kRenderable},
+    {"Instances", kInstances},
     {"Texture", kTexture},
     {"Geometry", kGeometry},
     {"Skeleton", kSkeleton},

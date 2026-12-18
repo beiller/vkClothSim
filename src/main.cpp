@@ -15,13 +15,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <thread>
 #include <imgui.h>
+#include <thread>
 
 struct PhaseWatch {
-    float poll = 0.0f, wait = 0.0f, cpu = 0.0f, jolt = 0.0f, skel = 0.0f, sim = 0.0f, rend = 0.0f, xend = 0.0f,
-          tail = 0.0f;
-    void reset() { poll = wait = cpu = jolt = skel = sim = rend = xend = tail = 0.0f; }
+    float poll = 0.0f, wait = 0.0f, cpu = 0.0f, stall = 0.0f, jolt = 0.0f, skel = 0.0f, sim = 0.0f, rend = 0.0f,
+          present = 0.0f, sleep = 0.0f;
+    void reset() { poll = wait = cpu = stall = jolt = skel = sim = rend = present = sleep = 0.0f; }
 };
 
 struct PaceWatch {
@@ -33,7 +33,7 @@ struct PaceWatch {
             max = work;
         if (++frames % 120 == 0) {
             // too much output noise!
-            //std::fprintf(stderr, "3dsim: vr work avg %.1f ms, max %.1f ms\n", total / 120, max);
+            // std::fprintf(stderr, "3dsim: vr work avg %.1f ms, max %.1f ms\n", total / 120, max);
             total = max = 0.0f;
         }
     }
@@ -95,18 +95,15 @@ int main(int argc, char** argv) {
         else if (std::strcmp(argv[i], "--size") == 0) { // windowed size, for checking layout/anchoring at other aspects
             winW = std::atoi(argv[++i]);
             winH = std::atoi(argv[++i]);
-        }
-        else if (std::strcmp(argv[i], "--shot") == 0) {
+        } else if (std::strcmp(argv[i], "--shot") == 0) {
             shotFrame = std::atoi(argv[++i]);
             // path must directly follow N: never swallow a following flag token
             if (argv[i + 1] && argv[i + 1][0] != '-')
                 shotPath = argv[++i];
-        }
-        else if (std::strcmp(argv[i], "--phys-hz") == 0) {
+        } else if (std::strcmp(argv[i], "--phys-hz") == 0) {
             physHz = std::atoi(argv[++i]);
             cliPhysHz = true;
-        }
-        else if (std::strcmp(argv[i], "--no-interp") == 0)
+        } else if (std::strcmp(argv[i], "--no-interp") == 0)
             noInterp = true; // render the latest tick state directly: no interpolation latency
         else if (std::strcmp(argv[i], "--sync") == 0)
             syncSubmit = true; // legacy blocking GPU submit (bisection for the async pipeline, FRAME_PACING.md p6)
@@ -150,7 +147,8 @@ int main(int argc, char** argv) {
     initEngine(engine);
     engine.graphics.setShot(shotFrame, shotPath);
     engine.physics.setPhysicsHook([&engine](float sdt) { engine.script.physicsAll(sdt); });
-    engine.physics.setTriggerHook([&engine](const std::vector<TriggerEvent>& evs) { engine.script.triggerEvents(evs); });
+    engine.physics.setTriggerHook(
+        [&engine](const std::vector<TriggerEvent>& evs) { engine.script.triggerEvents(evs); });
     if (engine.xr) {
         engine.xrSession = engine.xr->init(app);
         if (engine.xrSession) {
@@ -220,8 +218,10 @@ int main(int argc, char** argv) {
     int64_t tickAccum = 0; // fixed-tick count, for the profile line (avg ticks/frame)
     float fps = 0.0f;
     const bool prof = std::getenv("VKSIM_PROFILE") != nullptr;
-    if (prof && engine.hasDevice)
-        engine.graphics.profOn() = true;
+    if (prof && engine.hasDevice) {
+        engine.graphics.profOn() = true; // CPU command-recording times
+        app.setGpuProf(true);            // GPU timestamps, folded into app.gpu when each slot's fence is waited on
+    }
     float uiAccum = 0.0f, acqAccum = 0.0f, drawAccum = 0.0f;
     PhaseWatch phaseMs;
     PaceWatch pace;
@@ -233,10 +233,11 @@ int main(int argc, char** argv) {
             break;
         const auto nowFrame = std::chrono::steady_clock::now();
         // Frame time in integer ns, clamped so a hitch slows the sim down instead of making it jump.
-        const int64_t frameNs = engine.hasWindow
-            ? std::min<int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(nowFrame - lastFrame).count(),
-                                kMaxFrameNs)
-            : kHeadlessFrameNs;
+        const int64_t frameNs =
+            engine.hasWindow
+                ? std::min<int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(nowFrame - lastFrame).count(),
+                                    kMaxFrameNs)
+                : kHeadlessFrameNs;
         const float dt = (float)frameNs * 1e-9f;
         // Render-rate hook dt: same clamp as the old per-frame simDt, so _animate scripts see no change.
         const float frameDt = std::min(dt, kMaxPhysDt);
@@ -247,25 +248,31 @@ int main(int argc, char** argv) {
         if (fpsAccum >= 0.5f) {
             fps = (float)fpsFrames / fpsAccum;
             const float fframes = (float)fpsFrames;
-            engine.phase = {(phaseMs.poll - phaseMs.wait) / fframes,
-                            phaseMs.cpu / fframes,
-                            phaseMs.jolt / fframes,
-                            phaseMs.skel / fframes,
-                            phaseMs.sim / fframes,
-                            phaseMs.rend / fframes,
-                            phaseMs.xend / fframes,
-                            (phaseMs.wait + phaseMs.tail) / fframes};
+            // GPU timings come from timestamp queries and are only harvested for frames that completed, so they
+            // average over their own frame count (gframes), never over the wall-clock window's frame count.
+            const float gframes = (float)app.gpu.frames;
+            const float gk = gframes > 0.0f ? 1.0f / gframes : 0.0f;
+            const VkApp::GpuMs g = app.gpu;
+            engine.phase = {phaseMs.poll / fframes,    phaseMs.cpu / fframes,
+                            phaseMs.stall / fframes,   phaseMs.jolt / fframes,
+                            phaseMs.skel / fframes,    phaseMs.sim / fframes,
+                            phaseMs.rend / fframes,    g.span * gk,
+                            phaseMs.present / fframes, (phaseMs.wait + phaseMs.sleep) / fframes};
             if (prof) {
                 auto& p = engine.graphics.prof();
-                std::printf("prof: %5.1ffps poll %5.2f cpu %5.2f jolt %5.2f skel %5.2f sim %5.2f "
-                            "ticks %4.2f ui %5.2f acq %5.2f draw %5.2f (ui %5.2f shadow %5.2f scene %5.2f tonemap %5.2f) "
-                            "idle %5.2f\n",
-                            fps, engine.phase.poll, engine.phase.cpu, engine.phase.jolt, engine.phase.skel,
-                            engine.phase.sim, (double)tickAccum / fpsFrames, uiAccum / fpsFrames, acqAccum / fpsFrames,
-                            drawAccum / fpsFrames, p.ui / fpsFrames, p.shadow / fpsFrames, p.scene / fpsFrames,
-                            p.tonemap / fpsFrames, engine.phase.idle);
+                std::printf("prof: %5.1ffps gpu %6.2f (ui %4.2f shadow %5.2f opaque %5.2f blur %5.2f transp %5.2f "
+                            "fog %5.2f tone %5.2f) rec %5.2f (ui %4.2f shadow %4.2f scene %4.2f tone %4.2f) "
+                            "draws %4d+%3d inst %7d+%6d | poll %4.2f cpu %5.2f stall %5.2f jolt %4.2f skel %4.2f "
+                            "sim %4.2f ticks %4.2f ui %5.2f acq %4.2f present %4.2f wait %5.2f\n",
+                            fps, g.span * gk, g.ui * gk, g.shadow * gk, g.opaque * gk, g.blur * gk, g.transp * gk,
+                            g.fog * gk, g.tone * gk, drawAccum / fframes, p.recUi / fframes, p.recShadow / fframes,
+                            p.recScene / fframes, p.recTonemap / fframes, p.draws, p.shadowDraws, p.insts,
+                            p.shadowInsts, engine.phase.poll, engine.phase.cpu, engine.phase.stall, engine.phase.jolt,
+                            engine.phase.skel, engine.phase.sim, (double)tickAccum / fpsFrames, uiAccum / fframes,
+                            acqAccum / fframes, engine.phase.present, engine.phase.wait);
                 p.reset();
             }
+            app.gpu.reset();
             uiAccum = acqAccum = drawAccum = 0.0f;
             phaseMs.reset();
             fpsAccum = 0.0f;
@@ -275,7 +282,7 @@ int main(int argc, char** argv) {
         engine.fps = fps;
         writePerfText(engine);
 
-        float wait = 0.0f;
+        float wait = 0.0f, presented = 0.0f, slept = 0.0f;
         XrFrame fr;
         if (engine.xr) {
             const auto tWait = std::chrono::steady_clock::now();
@@ -292,9 +299,18 @@ int main(int argc, char** argv) {
                 base = {std::max(e0.width, e1.width), std::max(e0.height, e1.height)};
             }
             const float scale = readSetting<RenderSettings>(engine.reg).renderScale;
-            auto q = [](float v) { return (uint32_t)std::max(16.0f, std::lround(v / 32.0f) * 32.0f); };
+            auto q = [](float v) {
+                return (uint32_t)std::max(16.0f, std::lround(v / 32.0f) * 32.0f);
+            };
             app.setRenderExtent({q((float)base.width * scale), q((float)base.height * scale)});
             app.resizeBuffers();
+            static VkExtent2D logged{}; // one line per resolution change: which size the passes actually run at
+            const VkExtent2D re = app.renderExtent();
+            if (re.width != logged.width || re.height != logged.height) {
+                logged = re;
+                std::printf("3dsim: scene %ux%u (display %ux%u, renderScale %.2f)\n", re.width, re.height, base.width,
+                            base.height, scale);
+            }
         }
         if (engine.hasDevice)
             engine.graphics.flushFrees();
@@ -312,9 +328,15 @@ int main(int argc, char** argv) {
             stepControllers(engine.reg, fr);
         }
 
-        float frameJolt = 0.0f, frameSkel = 0.0f, frameSoft = 0.0f, frameAcq = 0.0f;
-        if (engine.hasDevice)
-            engine.graphics.beginFrame(); // async: pick this frame's ring slot, wait on its fence (no-op in steady state)
+        float frameJolt = 0.0f, frameSkel = 0.0f, frameSoft = 0.0f, frameAcq = 0.0f, frameStall = 0.0f;
+        if (engine.hasDevice) {
+            // The slot-fence wait: when the GPU is the bottleneck this is where the CPU parks, so it must not
+            // be charged to `cpu` (that column is meant to be work, not waiting).
+            const auto tStall = std::chrono::steady_clock::now();
+            engine.graphics
+                .beginFrame(); // async: pick this frame's ring slot, wait on its fence (no-op in steady state)
+            frameStall = msBetween(tStall, std::chrono::steady_clock::now());
+        }
         // Fixed-tick loop: every tick runs the whole sim at exactly tickDt. The _physics script hook
         // dispatches inside physics.update (before Jolt), so kinematic poses take effect same-tick.
         applyPhysHz(cliPhysHz ? physHz : readSetting<PhysicsSettings>(engine.reg).physHz);
@@ -341,7 +363,7 @@ int main(int argc, char** argv) {
         interpolateBones(engine.reg, alpha);                // same for skeleton joints (skinning reads them)
         if (engine.hasDevice)
             engine.graphics.setInterpAlpha(alpha); // soft-body vertex mix uses the same alpha
-        resolveWorldTransforms(engine.reg); // per frame: covers zero-tick frames & input-driven motion
+        resolveWorldTransforms(engine.reg);        // per frame: covers zero-tick frames & input-driven motion
         if (engine.hasDevice) {
             engine.graphics.stepSkinning(engine.reg);
             frameSkel = engine.graphics.simProf.skel;
@@ -476,12 +498,16 @@ int main(int argc, char** argv) {
                     while (paceEdge <= now)
                         paceEdge += pacePeriod; // resync after a long stall
                 const auto wake = paceEdge - std::chrono::milliseconds(2);
-                if (wake > now)
+                if (wake > now) {
                     std::this_thread::sleep_until(wake);
+                    slept = msBetween(now, std::chrono::steady_clock::now());
+                }
             }
             // --sync: drain the queue at present (legacy behavior). Async: present returns once scheduled;
             // the slot fences bound how far ahead the CPU may run.
+            const auto tPresent = std::chrono::steady_clock::now();
             app.present(idx, syncSubmit && !engine.xr);
+            presented = msBetween(tPresent, std::chrono::steady_clock::now());
             if (engine.hasWindow && !engine.xr && app.vsynced()) {
                 const auto now = std::chrono::steady_clock::now();
                 do
@@ -492,18 +518,18 @@ int main(int argc, char** argv) {
             app.endFrame(); // headless: no draw/present — flush the soft/skin batch recorded this frame
         }
         const auto tRender = std::chrono::steady_clock::now();
-        const auto tXrEnd = tRender;
         phaseMs.poll += msBetween(nowFrame, tPoll);
         phaseMs.wait += wait;
-        phaseMs.cpu += msBetween(tPoll, tSim) - frameJolt - frameSkel - frameSoft;
+        phaseMs.cpu += msBetween(tPoll, tSim) - frameJolt - frameSkel - frameSoft - frameStall;
+        phaseMs.stall += frameStall;
         phaseMs.jolt += frameJolt;
         phaseMs.skel += frameSkel;
         phaseMs.sim += frameSoft;
-        phaseMs.rend += msBetween(tSim, tRender) - frameAcq;
-        phaseMs.xend += msBetween(tRender, tXrEnd);
-        phaseMs.tail += msBetween(tXrEnd, std::chrono::steady_clock::now()) + frameAcq;
+        phaseMs.rend += msBetween(tSim, tRender) - frameAcq - presented - slept;
+        phaseMs.present += presented;
+        phaseMs.sleep += slept;
         if (engine.xr)
-            pace.add(msBetween(nowFrame, tXrEnd) - wait);
+            pace.add(msBetween(nowFrame, tRender) - wait);
     }
 
     // Quiesce the GPU before any resource destruction below: uiShutdown destroys ImGui's pipelines and

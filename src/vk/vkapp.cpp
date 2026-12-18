@@ -256,6 +256,23 @@ bool VkApp::initDevice(VkDevice dev) {
     m_dev = dev;
     vkGetDeviceQueue(m_dev, m_qf, 0, &m_queue);
 
+    // Pass-boundary timestamps (VKSIM_PROFILE): one query per stamp per ring slot. The tick period comes from
+    // the device limits; a queue family with no valid timestamp bits leaves the pool null and the gpu column at 0.
+    VkPhysicalDeviceProperties dp{};
+    vkGetPhysicalDeviceProperties(m_pdev, &dp);
+    m_tickNs = dp.limits.timestampPeriod > 0.0 ? dp.limits.timestampPeriod : 1.0;
+    VkQueueFamilyProperties qfp[64] = {};
+    uint32_t nqf = 64;
+    vkGetPhysicalDeviceQueueFamilyProperties(m_pdev, &nqf, qfp);
+    if (m_qf < nqf && qfp[m_qf].timestampValidBits != 0) {
+        VkQueryPoolCreateInfo qpi{};
+        qpi.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+        qpi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        qpi.queryCount = kSlots * kStampCount;
+        if (vkCreateQueryPool(m_dev, &qpi, nullptr, &m_qpool) != VK_SUCCESS)
+            m_qpool = VK_NULL_HANDLE;
+    }
+
     uint32_t nf = 0;
     vkGetPhysicalDeviceSurfaceFormatsKHR(m_pdev, m_surface, &nf, nullptr);
     std::vector<VkSurfaceFormatKHR> fmts(nf);
@@ -287,9 +304,9 @@ bool VkApp::initDevice(VkDevice dev) {
             }
     if (m_fmtCands.empty()) {
         // UNDEFINED means "any format is acceptable"; otherwise take the first offered.
-        m_fmt = fmts[0].format == VK_FORMAT_UNDEFINED ? VkSurfaceFormatKHR{VK_FORMAT_B8G8R8A8_UNORM,
-                                                                            VK_COLOR_SPACE_SRGB_NONLINEAR_KHR}
-                                                       : fmts[0];
+        m_fmt = fmts[0].format == VK_FORMAT_UNDEFINED
+                    ? VkSurfaceFormatKHR{VK_FORMAT_B8G8R8A8_UNORM, VK_COLOR_SPACE_SRGB_NONLINEAR_KHR}
+                    : fmts[0];
     }
 
     VkAttachmentDescription satt[5]{};
@@ -327,9 +344,9 @@ bool VkApp::initDevice(VkDevice dev) {
     satt[3].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     satt[4] = satt[3];
     VkAttachmentReference scolor[4] = {{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
-                                      {2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
-                                      {3, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
-                                      {4, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}};
+                                       {2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
+                                       {3, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
+                                       {4, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}};
     const VkAttachmentReference sdepth = {1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
     VkSubpassDescription ssp{};
     ssp.colorAttachmentCount = 4;
@@ -378,9 +395,9 @@ bool VkApp::initDevice(VkDevice dev) {
     natt[3].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     natt[4] = natt[3];
     VkAttachmentReference ncolor[4] = {{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
-                                      {2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
-                                      {3, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
-                                      {4, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}};
+                                       {2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
+                                       {3, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
+                                       {4, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL}};
     const VkAttachmentReference ndepth = {1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
     VkSubpassDescription nss{};
     nss.colorAttachmentCount = 4;
@@ -463,6 +480,7 @@ void VkApp::shutdown() {
     vkDestroySampler(m_dev, m_hdrSampler, nullptr);
     vkDestroyFence(m_dev, m_acqFence, nullptr);
     vkDestroyFence(m_dev, m_fence, nullptr);
+    vkDestroyQueryPool(m_dev, m_qpool, nullptr);
     for (int s = 0; s < kSlots; ++s)
         vkDestroyFence(m_dev, m_fences[s], nullptr);
     if (m_cmds[0] != VK_NULL_HANDLE) {
@@ -600,17 +618,62 @@ void VkApp::drain() {
 }
 
 int VkApp::beginFrame() {
-    if (!m_async)
+    if (!m_async) { // --sync: every submit waited on its own fence, so this slot's stamps are already readable
+        harvestStamps();
+        m_stampMask[m_curSlot] = 0;
         return 0;
+    }
     m_curSlot = (int)(m_frameCount % kSlots);
     // Every GPU work item that used this slot's ring buffers/sets was submitted with this fence: wait for it
     // before the frame overwrites anything. No-op in steady state (the pacing sleep gave the GPU the rest of
     // the previous frame); under load it degrades to bounded blocking, never corruption.
     VK(vkWaitForFences(m_dev, 1, &m_fences[m_curSlot], VK_TRUE, 30000000000ull));
     VK(vkResetFences(m_dev, 1, &m_fences[m_curSlot]));
+    harvestStamps(); // that fence is also what makes this slot's timestamps available
+    m_stampMask[m_curSlot] = 0;
     m_batch.clear();
     m_flushed = false;
     return m_curSlot;
+}
+
+void VkApp::stamp(VkCommandBuffer cmd, int idx) const {
+    if (!m_gpuProf || m_qpool == VK_NULL_HANDLE || idx < 0 || idx >= kStampCount)
+        return;
+    const uint32_t bit = 1u << idx;
+    if (m_stampMask[m_curSlot] & bit)
+        return; // VR records a command buffer per eye: keep the first eye's pass boundaries
+    m_stampMask[m_curSlot] |= bit;
+    vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, m_qpool, m_curSlot * kStampCount + idx);
+}
+
+void VkApp::harvestStamps() {
+    if (!m_gpuProf || m_qpool == VK_NULL_HANDLE)
+        return;
+    uint64_t raw[kStampCount][2] = {};
+    const VkResult r =
+        vkGetQueryPoolResults(m_dev, m_qpool, m_curSlot * kStampCount, kStampCount, sizeof(raw), raw, sizeof(raw[0]),
+                              VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT);
+    if (r != VK_SUCCESS)
+        return; // VK_NOT_READY: skip the frame rather than fold a partial window into the average
+    for (int i = 0; i < kStampCount; ++i)
+        if (!raw[i][1])
+            return;                   // this frame recorded no stamps (headless, or a frame that never drew)
+    const double k = m_tickNs * 1e-6; // ticks -> ms
+    float d[kStampCount - 1] = {};
+    for (int i = 0; i + 1 < kStampCount; ++i) {
+        d[i] = (float)(double(raw[i + 1][0] - raw[i][0]) * k);
+        if (d[i] < 0.0f)
+            return; // stamps out of order: nothing sensible to report
+    }
+    gpu.ui += d[kStampBegin];
+    gpu.shadow += d[kStampUi];
+    gpu.opaque += d[kStampShadow];
+    gpu.blur += d[kStampOpaque];
+    gpu.transp += d[kStampBlur];
+    gpu.fog += d[kStampTransp];
+    gpu.tone += d[kStampPost];
+    gpu.span += (float)(double(raw[kStampEnd][0] - raw[kStampBegin][0]) * k);
+    ++gpu.frames;
 }
 
 void VkApp::endFrame() {
@@ -645,9 +708,12 @@ void VkApp::present(uint32_t idx, bool wait) {
 
 static const char* scfmtName(VkFormat f) {
     switch (f) {
-    case VK_FORMAT_A2B10G10R10_UNORM_PACK32: return "A2B10G10R10_UNORM_PACK32 (10-bit)";
-    case VK_FORMAT_B8G8R8A8_UNORM: return "B8G8R8A8_UNORM (8-bit)";
-    default: return "other";
+    case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+        return "A2B10G10R10_UNORM_PACK32 (10-bit)";
+    case VK_FORMAT_B8G8R8A8_UNORM:
+        return "B8G8R8A8_UNORM (8-bit)";
+    default:
+        return "other";
     }
 }
 
@@ -750,14 +816,12 @@ void VkApp::recreateSwapchain() {
                      VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
                          VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                      VK_IMAGE_ASPECT_COLOR_BIT, m_sssDiffuse, m_sssDiffuseMem, m_sssDiffuseView, mips);
-    createAttachment(m_renderExtent, m_hdrFmt,
-                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+    createAttachment(m_renderExtent, m_hdrFmt, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                      VK_IMAGE_ASPECT_COLOR_BIT, m_sssWeight, m_sssWeightMem, m_sssWeightView);
-    createAttachment(m_renderExtent, m_hdrFmt,
-                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+    createAttachment(m_renderExtent, m_hdrFmt, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                      VK_IMAGE_ASPECT_COLOR_BIT, m_sssPost, m_sssPostMem, m_sssPostView);
-    createAttachment(m_renderExtent, m_hdrFmt, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT |
-                                                   VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+    createAttachment(m_renderExtent, m_hdrFmt,
+                     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                      VK_IMAGE_ASPECT_COLOR_BIT, m_hdr, m_hdrMem, m_hdrView);
 
     VkImageView satts[5] = {m_sceneColorAttView, m_depthView, m_sssDiffuseView, m_sssWeightView, m_sssPostView};

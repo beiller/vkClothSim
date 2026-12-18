@@ -56,7 +56,9 @@ public:
     VkExtent2D renderExtent() const { return m_renderExtent; } // offscreen scene buffers (scaled display size)
     void setRenderExtent(VkExtent2D e);                        // pending until a resizeBuffers applies it
     uint32_t imageCount() const { return (uint32_t)m_images.size(); }
-    bool vsynced() const { return m_presentMode == VK_PRESENT_MODE_FIFO_KHR; } // FIFO present blocks on the display refresh
+    bool vsynced() const {
+        return m_presentMode == VK_PRESENT_MODE_FIFO_KHR;
+    } // FIFO present blocks on the display refresh
 
     uint32_t acquireNextImage();
     VkCommandBuffer beginCommands();
@@ -89,7 +91,39 @@ public:
     void drain();
     bool async() const { return m_async; }
 
+    // GPU frame timing: one timestamp query per pass boundary, harvested in beginFrame right after that slot's
+    // fence has been waited on (so the results are guaranteed available). Accumulated in ms over the frames
+    // actually harvested - the first kSlots frames have no completed data, and a frame that wrote no stamps is
+    // skipped. Each stamp index is written at most once per frame per slot: VR records one command buffer per
+    // eye and the first eye's stamps win.
+    enum GpuStamp {
+        kStampBegin = 0,
+        kStampUi,
+        kStampShadow,
+        kStampOpaque,
+        kStampBlur,
+        kStampTransp,
+        kStampPost,
+        kStampEnd,
+        kStampCount
+    };
+    struct GpuMs {
+        float ui = 0.0f, shadow = 0.0f, opaque = 0.0f, blur = 0.0f, transp = 0.0f, fog = 0.0f, tone = 0.0f;
+        float span = 0.0f;
+        int frames = 0;
+        void reset() {
+            ui = shadow = opaque = blur = transp = fog = tone = span = 0.0f;
+            frames = 0;
+        }
+    };
+    GpuMs gpu; // sums since the last reset; divide by gpu.frames
+    double gpuTickNs() const { return m_tickNs; }
+    void setGpuProf(bool on) { m_gpuProf = on; }
+    // Record a pass-boundary timestamp for this frame's slot (no-op unless profiling is on).
+    void stamp(VkCommandBuffer cmd, int idx) const;
+
 private:
+    void harvestStamps(); // fold one slot's completed timestamps into gpu
     void createAttachment(VkExtent2D ext, VkFormat fmt, VkImageUsageFlags usage, VkImageAspectFlagBits aspect,
                           VkImage& img, VkDeviceMemory& mem, VkImageView& view, uint32_t mipLevels = 1);
     void recreateSwapchain();
@@ -158,14 +192,18 @@ private:
     VkCommandBuffer m_cmds[kCmdPool] = {};
     int64_t m_cmdFrame[kCmdPool] = {}; // frame count the buffer was last recorded for (-1 = never)
     int m_nextCmd = 0;
-    VkFence m_fence = VK_NULL_HANDLE;  // sync-mode blocking submit
-    VkFence m_fences[kSlots] = {};     // async pipeline, one per slot
+    VkFence m_fence = VK_NULL_HANDLE; // sync-mode blocking submit
+    VkFence m_fences[kSlots] = {};    // async pipeline, one per slot
     uint64_t m_frameCount = 0;
     int m_curSlot = 0;
     bool m_async = true;
-    bool m_blocking = false;   // submit() executes immediately while true (VR eye passes)
-    bool m_flushed = false;    // flushBatch resubmitted the slot fence this frame
+    bool m_blocking = false; // submit() executes immediately while true (VR eye passes)
+    bool m_flushed = false;  // flushBatch resubmitted the slot fence this frame
     std::vector<VkCommandBuffer> m_batch;
     VkFence m_acqFence = VK_NULL_HANDLE;
     VkPresentModeKHR m_presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    VkQueryPool m_qpool = VK_NULL_HANDLE; // pass-boundary timestamps, kSlots * kStampCount queries
+    double m_tickNs = 1.0;                // VkPhysicalDeviceLimits::timestampPeriod
+    bool m_gpuProf = false;
+    mutable uint32_t m_stampMask[kSlots] = {}; // stamp indices already written this frame per slot
 };
