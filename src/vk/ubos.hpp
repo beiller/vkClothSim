@@ -23,9 +23,12 @@ struct ModelUbo {
     float ssssSplit;     // 140
     float interpSoft;    // 144 (soft-body render interpolation: mix posPrev→pos in the vertex shader)
     float interpAlpha;   // 148
-    float pad[2];        // 152
+    float uvOffset[2];   // 152 (KHR_texture_transform: uv' = uvOffset + rotate(uv / uvScale))
+    float uvScale[2];    // 160
+    float uvRotation;    // 168 radians, counter-clockwise about the UV origin
+    float pad1;          // 172
 };
-static_assert(sizeof(ModelUbo) == 160, "ModelUbo must match the shader std140 layout");
+static_assert(sizeof(ModelUbo) == 176, "ModelUbo must match the shader std140 layout");
 
 struct ViewUbo {
     float viewProj[16]; // 0

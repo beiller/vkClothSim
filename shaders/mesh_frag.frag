@@ -20,7 +20,7 @@ layout(binding = 3) uniform UBO {
     vec2 screenSize;
     vec4 pad2;
 } ubo;
-layout(binding = 4) uniform Model { mat4 model; vec3 baseColor; float metallic; float roughness; float baseAlpha; float alphaCutoff; float alphaMode; vec3 emissive; float pad0; vec3 ssssWeight; float refraction; float ior; float normalScale; float ssssScale; float ssssSplit; float interpSoft; float interpAlpha; vec2 pad; }
+layout(binding = 4) uniform Model { mat4 model; vec3 baseColor; float metallic; float roughness; float baseAlpha; float alphaCutoff; float alphaMode; vec3 emissive; float pad0; vec3 ssssWeight; float refraction; float ior; float normalScale; float ssssScale; float ssssSplit; float interpSoft; float interpAlpha; vec2 uvOffset; vec2 uvScale; float uvRotation; float pad1; }
     modelU;
 layout(binding = 6) uniform sampler2D albedoTex;
 layout(binding = 7) uniform sampler2D mrTex; // glTF metallicRoughness: G = roughness, B = metallic
@@ -241,6 +241,15 @@ vec3 clipToView(vec2 clip, float dist) {
                 -dist);
 }
 
+
+// KHR_texture_transform: uv' = uvOffset + rotate(uv / uvScale). One transform per material, applied to every slot
+// it samples (glTF carries one per texture slot; assets share a single UV set in practice).
+vec2 uvXform(vec2 uv) {
+    vec2 p = uv / max(modelU.uvScale, vec2(1e-5));
+    float s = sin(modelU.uvRotation), c = cos(modelU.uvRotation);
+    return modelU.uvOffset + vec2(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
 // perturb N by the normal map; the 8-bit neutral texel (128,128,255) is not exactly (0,0,1)
 void applyNormalMap(inout vec3 N, vec2 uv, vec3 worldPos) {
     // derivatives before any early-out: in a 2x2 quad where a neighbor takes the
@@ -286,7 +295,8 @@ void main() {
         N = -N; // two-sided: light the back face as front-facing
     vec3 Ngeo = N; // shadow bias/basis use the geometric normal (the shadow map renders it)
     vec3 V = normalize(ubo.camPos - vWorldPos);
-    applyNormalMap(N, vUv, vWorldPos);
+    vec2 uvT = uvXform(vUv); // every texture fetch below uses the material's UV transform
+    applyNormalMap(N, uvT, vWorldPos);
     // view-side: a bump tilted away from the viewer (dot(N,V) < 0) falls back to the
     // geometric normal for Fresnel + reflection, so the terminator stays soft and the
     // reflection never samples into the surface
@@ -299,8 +309,8 @@ void main() {
     vec3 dndy = dFdy(N);
     float variance = 0.25 * (dot(dndx, dndx) + dot(dndy, dndy));
 
-    vec4 mr = texture(mrTex, vUv);
-    vec4 alb = texture(albedoTex, vUv);
+    vec4 mr = texture(mrTex, uvT);
+    vec4 alb = texture(albedoTex, uvT);
     vec3 albedo = modelU.baseColor * alb.rgb;
     float alpha = modelU.baseAlpha * alb.a;
     if (modelU.alphaMode > 0.5 && modelU.alphaMode < 1.5 && alpha < modelU.alphaCutoff)
@@ -387,7 +397,7 @@ void main() {
     // the hit is not clearly in front of the fragment; the refraction field (0..1) scales the
     // transmission energy; an off-screen or backwards ray falls back to the environment
     vec3 trans = vec3(0.0);
-    float refAmount = modelU.refraction * texture(texTransmission, vUv).g;
+    float refAmount = modelU.refraction * texture(texTransmission, uvT).g;
     if (refAmount > 0.0) {
         float refEnergy = refAmount;
         diffSum *= 1.0 - refEnergy;
@@ -461,7 +471,7 @@ void main() {
     // blurred, the pigment stays sharp
     vec3 postHalf = sssMax > 0.0 ? pow(albedo, vec3(1.0 - modelU.ssssSplit)) : vec3(1.0);
     vec3 color = diffSum * postHalf + specSum + trans;
-    color += modelU.emissive * texture(emissiveTex, vUv).rgb; // unlit HDR emission, tonemapped with the rest
+    color += modelU.emissive * texture(emissiveTex, uvT).rgb; // unlit HDR emission, tonemapped with the rest
     // opaque pass: the alpha is the max ssssWeight side channel (the background clears to 0); the
     // transparent pass: the alpha is the blend factor (the glass self-composites over the scene)
     outColor = vec4(color, passU.passId < 0.5 ? sssMax : alpha);

@@ -83,6 +83,16 @@ function same(parent, gap)
     return widget(parent, "UISame", { gap = gap or 0.0 })
 end
 
+-- layout bracket: everything between group() and end_group() becomes one item, so a block taller than it is
+-- wide (a health number over a mana number) sits beside a row of buttons instead of pushing the row down
+function group(parent)
+    return widget(parent, "UIGroup", { close = false })
+end
+
+function end_group(parent)
+    return widget(parent, "UIGroup", { close = true })
+end
+
 -- "name.Component.field" (names may contain dots: the last two segments are Component.field)
 local function parseBind(b)
     local field = b:match("%.[^%.]+$"):sub(2)

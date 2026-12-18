@@ -167,6 +167,8 @@ const char* kindName(FieldKind k) {
         return "color";
     case FieldKind::DragV3:
         return "drag_v3";
+    case FieldKind::Vec2:
+        return "vec2";
     case FieldKind::Ref:
         return "ref";
     case FieldKind::Str:

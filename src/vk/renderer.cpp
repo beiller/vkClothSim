@@ -26,7 +26,8 @@ namespace {
 
 ModelUbo packModel(const Mat4& model, const V3& baseColor, float metallic, float roughness, const V3& emissive,
                    float baseAlpha, float alphaCutoff, float alphaMode, const V3& ssssWeight, float refraction,
-                   float ior, float normalScale, float ssssScale, float ssssSplit) {
+                   float ior, float normalScale, float ssssScale, float ssssSplit, const V2& uvOffset = V2{0.0f, 0.0f},
+                   const V2& uvScale = V2{1.0f, 1.0f}, float uvRotation = 0.0f) {
     ModelUbo mb{};
     std::memcpy(mb.model, &model, 64);
     mb.baseColor[0] = baseColor.x;
@@ -48,6 +49,11 @@ ModelUbo packModel(const Mat4& model, const V3& baseColor, float metallic, float
     mb.normalScale = normalScale;
     mb.ssssScale = ssssScale;
     mb.ssssSplit = ssssSplit;
+    mb.uvOffset[0] = uvOffset.x;
+    mb.uvOffset[1] = uvOffset.y;
+    mb.uvScale[0] = uvScale.x;
+    mb.uvScale[1] = uvScale.y;
+    mb.uvRotation = uvRotation;
     return mb;
 }
 
@@ -667,6 +673,8 @@ void Renderer::prepBuffers(entt::registry& reg) {
         float metallic = 0.0f, roughness = 0.5f, baseAlpha = 1.0f, alphaCutoff = 0.5f;
         V3 ssssWeight{0.0f, 0.0f, 0.0f};
         float refraction = 0.0f, ior = 1.5f, normalScale = 1.0f, ssssScale = 0.15f, ssssSplit = 0.333f;
+        V2 uvOffset{0.0f, 0.0f}, uvScale{1.0f, 1.0f};
+        float uvRotation = 0.0f;
         int alphaMode = 0;
         if (const auto* ref = reg.try_get<MaterialRef>(e))
             if (const auto* mat = reg.try_get<Material>(ref->mat)) {
@@ -683,6 +691,9 @@ void Renderer::prepBuffers(entt::registry& reg) {
                 normalScale = mat->normalScale;
                 ssssScale = mat->ssssScale;
                 ssssSplit = mat->ssssSplit;
+                uvOffset = mat->uvOffset;
+                uvScale = mat->uvScale;
+                uvRotation = mat->uvRotation;
                 const entt::entity slots[kTexChannels] = {mat->tex, mat->texMR, mat->texNormal, mat->texEmissive,
                                                           mat->texTransmission};
                 for (int c = 0; c < kTexChannels; ++c)
@@ -705,8 +716,9 @@ void Renderer::prepBuffers(entt::registry& reg) {
             m_hasGlass = true;
         if (alphaMode == 2 || refraction > 0.0f)
             m_hasTrans = true;
-        ModelUbo mb = packModel(model, base, metallic, roughness, emissive, baseAlpha, alphaCutoff, (float)alphaMode,
-                                ssssWeight, refraction, ior, normalScale, ssssScale, ssssSplit);
+        ModelUbo mb =
+            packModel(model, base, metallic, roughness, emissive, baseAlpha, alphaCutoff, (float)alphaMode, ssssWeight,
+                      refraction, ior, normalScale, ssssScale, ssssSplit, uvOffset, uvScale, uvRotation);
         mb.interpSoft = isSoft ? 1.0f : 0.0f; // vertex shader mixes posPrev→pos for soft bodies only
         mb.interpAlpha = m_interpAlpha;
         vkWriteBuffer(m_dev, im.modelMem[m_slot], &mb, sizeof(ModelUbo));

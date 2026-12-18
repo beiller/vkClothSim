@@ -368,6 +368,11 @@ struct Material {
     float normalScale = 1.0f;
     float ssssScale = 0.15f;
     float ssssSplit = 0.333f;
+    // UV transform applied to every texture fetch of this material (glTF KHR_texture_transform, which is read at
+    // load). uv' = uvOffset + rotate(uv / uvScale); samplers wrap, so animating uvOffset scrolls the image.
+    V2 uvOffset{0.0f, 0.0f};
+    V2 uvScale{1.0f, 1.0f};
+    float uvRotation = 0.0f; // radians, counter-clockwise about the UV origin
 };
 
 struct MaterialRef {
@@ -426,6 +431,8 @@ struct UIDragV3 {
 
 struct UIText {
     std::string label;
+    float w = 0.0f; // px of flow to reserve, 0 = the text's own width: a number whose digit count changes ("100"
+                    // -> "99") then cannot slide the cells that follow it along the row
 };
 
 enum class BindDir : uint8_t { Both, Read, Write };
@@ -465,6 +472,12 @@ struct UITab {
 // immediate-mode and stacks vertically by default, so this is the one primitive that unlocks rows.
 struct UISame {
     float gap = 0.0f; // extra horizontal gap in px; 0 = ImGui's default item spacing
+};
+
+// layout-only marker: brackets a run of widgets into one item, so a block that is taller than it is wide (a
+// health number over a mana number) can sit beside a row of buttons instead of pushing the row down.
+struct UIGroup {
+    bool close = false; // false opens the group, true closes it: both are drawn in flow order, like UISame
 };
 
 struct TypeDesc;

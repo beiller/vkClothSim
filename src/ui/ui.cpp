@@ -254,6 +254,11 @@ void drawBoundText(const entt::registry& reg, const UrlRef& r) {
         std::snprintf(buf, sizeof buf, "%.2f %.2f %.2f", v[0], v[1], v[2]);
         break;
     }
+    case FieldKind::Vec2: {
+        const auto* v = (const float*)p;
+        std::snprintf(buf, sizeof buf, "%.2f %.2f", v[0], v[1]);
+        break;
+    }
     case FieldKind::Quat:
         return;
     }
@@ -406,7 +411,13 @@ void uiFrame(entt::registry& reg, const std::vector<UiFeed>& feeds) {
         BindLink l;
         const bool draw = bindResolve(reg, reg.try_get<Bind>(e), l);
         if (draw) {
-            if (auto* m = reg.try_get<UISame>(e)) {
+            if (auto* gp = reg.try_get<UIGroup>(e)) {
+                // layout marker only: everything between the pair becomes one item in the flow
+                if (gp->close)
+                    ImGui::EndGroup();
+                else
+                    ImGui::BeginGroup();
+            } else if (auto* m = reg.try_get<UISame>(e)) {
                 // layout marker only: pull the next item onto this row (-1 = default item spacing)
                 ImGui::SameLine(0.0f, m->gap > 0.0f ? m->gap : -1.0f);
             } else if (auto* s = reg.try_get<UISliderF>(e)) {
@@ -459,6 +470,15 @@ void uiFrame(entt::registry& reg, const std::vector<UiFeed>& feeds) {
                     drawBoundText(reg, l.r);
                 else
                     ImGui::TextUnformatted(t->label.c_str());
+                // w reserves a fixed box: an empty pad rides on the same line, so what follows starts at the same
+                // x whether this line is "100/100" or "9/100"
+                if (t->w > 0.0f) {
+                    const float pad = t->w - ImGui::GetItemRectSize().x;
+                    if (pad > 0.0f) {
+                        ImGui::SameLine(0.0f, 0.0f);
+                        ImGui::Dummy(ImVec2(pad, 0.0f));
+                    }
+                }
             } else if (auto* im = reg.try_get<UIImage>(e)) {
                 // a bare glyph: Dummy reserves its box in the flow, then the draw list paints over that box,
                 // centred on the text line so it sits beside a number rather than above or below it

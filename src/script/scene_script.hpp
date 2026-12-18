@@ -45,6 +45,7 @@ public:
     int newRef(lua_State* L, int idx);
     void dropRef(int ref);
     void reportError(const char* what);
+    bool noteFailure(int fnRef, const char* what);
 
 private:
     bool callOnReady(int fnRef, int instRef);
@@ -58,7 +59,7 @@ private:
     Engine* m_w = nullptr;
     lua_State* L = nullptr;
     std::vector<int> m_refs;
-    std::vector<int> m_errored;
+    std::vector<int> m_failed; // hook fnRefs that threw: one error silences the hook for good
     std::map<std::string, int> m_modules;
     int m_globalsRef = -1;
     float m_time = 0.0f;

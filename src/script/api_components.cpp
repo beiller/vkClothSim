@@ -464,6 +464,13 @@ static int compViewIndex(lua_State* L) {
         t.appendNum(v[2]);
         break;
     }
+    case FieldKind::Vec2: {
+        const auto* v = (const float*)src;
+        LuaTable t(L, 2, 0);
+        t.appendNum(v[0]);
+        t.appendNum(v[1]);
+        break;
+    }
     case FieldKind::Quat: {
         const auto* v = (const float*)src;
         LuaTable t(L, 4, 0);

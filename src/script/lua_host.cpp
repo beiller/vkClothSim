@@ -282,31 +282,25 @@ Mesh SceneScript::readGeom(lua_State* L, int idx, std::string& err) {
 }
 
 bool SceneScript::callOnReady(int fnRef, int instRef) {
+    if (std::ranges::find(m_failed, fnRef) != m_failed.end())
+        return false; // already silenced by its error: see noteFailure
     lua_rawgeti(L, LUA_REGISTRYINDEX, fnRef);
     lua_rawgeti(L, LUA_REGISTRYINDEX, instRef);
     if (lua_pcall(L, 1, 0, 0) != LUA_OK) {
-        if (std::ranges::find(m_errored, fnRef) == m_errored.end()) {
-            m_errored.push_back(fnRef);
-            reportError("_on_ready");
-        } else {
-            lua_pop(L, 1);
-        }
+        noteFailure(fnRef, "_on_ready");
         return false;
     }
     return true;
 }
 
 bool SceneScript::callHook(int fnRef, int instRef, float dt) {
+    if (std::ranges::find(m_failed, fnRef) != m_failed.end())
+        return false; // already silenced by its error: see noteFailure
     lua_rawgeti(L, LUA_REGISTRYINDEX, fnRef);
     lua_rawgeti(L, LUA_REGISTRYINDEX, instRef);
     lua_pushnumber(L, dt);
     if (lua_pcall(L, 2, 0, 0) != LUA_OK) {
-        if (std::ranges::find(m_errored, fnRef) == m_errored.end()) {
-            m_errored.push_back(fnRef);
-            reportError("script hook");
-        } else {
-            lua_pop(L, 1);
-        }
+        noteFailure(fnRef, "script hook");
         return false;
     }
     return true;
@@ -320,16 +314,13 @@ void SceneScript::destroyScript(int inst, int params, int onReady, int animate, 
 }
 
 bool SceneScript::callTrigger(int fnRef, int instRef, entt::entity other) {
+    if (std::ranges::find(m_failed, fnRef) != m_failed.end())
+        return false; // already silenced by its error: see noteFailure
     lua_rawgeti(L, LUA_REGISTRYINDEX, fnRef);
     lua_rawgeti(L, LUA_REGISTRYINDEX, instRef);
     luaPushEnt(L, other);
     if (lua_pcall(L, 2, 0, 0) != LUA_OK) {
-        if (std::ranges::find(m_errored, fnRef) == m_errored.end()) {
-            m_errored.push_back(fnRef);
-            reportError("script hook");
-        } else {
-            lua_pop(L, 1);
-        }
+        noteFailure(fnRef, "script hook");
         return false;
     }
     return true;
@@ -568,6 +559,10 @@ int SceneScript::activateOne(entt::entity e) {
         return -1;
     }
     if (!ok) {
+        // Terminal on purpose. activateScripts() keeps coming back for anything not marked ready, so leaving this one
+        // pending re-ran a _on_ready that had already thrown - every frame, recreating entities each time. The
+        // traceback above already names the script file, so nothing further is printed here.
+        ls->ready = true;
         dropRef(instRef);
         dropRef(paramsRef);
         dropRef(onReadyRef);
@@ -772,7 +767,7 @@ void SceneScript::shutdown() {
     for (int ref : m_refs)
         luaL_unref(L, LUA_REGISTRYINDEX, ref);
     m_refs.clear();
-    m_errored.clear();
+    m_failed.clear();
     m_modules.clear();
     lua_close(L);
     L = nullptr;
@@ -796,4 +791,14 @@ void SceneScript::reportError(const char* what) {
     const char* tb = lua_tostring(L, -1);
     std::fprintf(stderr, "3dsim: script %s: %s\n", what, tb ? tb : "?");
     lua_pop(L, 2);
+}
+
+// Reports a hook error once and silences that hook. Re-running a hook that threw is never useful: a _on_ready that
+// failed partway through went on recreating the entities it could not finish building every frame, which hung the app
+// with nothing but the first traceback to show for it. The message stays on screen as the only diagnosis.
+bool SceneScript::noteFailure(int fnRef, const char* what) {
+    m_failed.push_back(fnRef);
+    reportError(what);
+    std::fprintf(stderr, "3dsim: script %s is disabled after this error\n", what);
+    return true;
 }

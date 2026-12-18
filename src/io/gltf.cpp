@@ -500,6 +500,34 @@ entt::entity textureForTexture(GltfCtx& c, int32_t texIdx, bool srgb) {
     return textureForImage(c, c.m->textures[texIdx].source, srgb);
 }
 
+// KHR_texture_transform hangs off a textureInfo (not the material), and tg3 keeps unknown ones as generic
+// extension objects. glTF defines the mapping as uv' = offset + rotate(uv / scale).
+bool readUvTransform(const tg3_extras_ext& ext, float* uvOffset, float* uvScale, float* uvRotation,
+                     const std::string& fileBase) {
+    for (uint32_t i = 0; i < ext.extensions_count; ++i) {
+        if (s(ext.extensions[i].name) != "KHR_texture_transform")
+            continue;
+        const tg3_value& xv = ext.extensions[i].value;
+        for (uint32_t j = 0; j < xv.object_count; ++j) {
+            const auto& od = xv.object_data[j];
+            const std::string k = s(od.key);
+            if ((k == "offset" || k == "scale") && od.value.type == TG3_VALUE_ARRAY && od.value.array_count == 2) {
+                float* dst = k == "offset" ? uvOffset : uvScale;
+                for (uint32_t n = 0; n < 2; ++n)
+                    if (od.value.array_data[n].type == TG3_VALUE_REAL)
+                        dst[n] = (float)od.value.array_data[n].real_val;
+            } else if (k == "rotation" && od.value.type == TG3_VALUE_REAL) {
+                *uvRotation = (float)od.value.real_val;
+            } else if (k == "texCoord" && od.value.type == TG3_VALUE_INT && od.value.int_val > 0) {
+                gltfWarn(fileBase, "KHR_texture_transform texCoord " + std::to_string(od.value.int_val) +
+                                       " ignored: TEXCOORD_0 is the only set this renderer samples");
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
 struct MatVals {
     V3 baseColor = {1, 1, 1}, emissive = {0, 0, 0};
     float metallic = 0.0f, roughness = 1.0f, alpha = 1.0f, alphaCutoff = 0.5f;
@@ -509,6 +537,8 @@ struct MatVals {
     float refraction = 0.0f, ior = 0.0f;
     V3 ssssWeight = {0, 0, 0};
     bool hasSsss = false;
+    float uvOffset[2] = {0.0f, 0.0f}, uvScale[2] = {1.0f, 1.0f};
+    float uvRotation = 0.0f;
     struct Slot {
         const char* field;
         int32_t idx, coord;
@@ -531,6 +561,13 @@ MatVals matVals(const tg3_material& gm, const std::string& fileBase) {
     v.slots[2] = {"texNormal", gm.normal_texture.index, gm.normal_texture.tex_coord, false};
     v.slots[3] = {"texEmissive", gm.emissive_texture.index, gm.emissive_texture.tex_coord, true};
     v.slots[4] = {"texTransmission", -1, 0, false}; // weight map: linear data, filled by the extension below
+    // one transform per material: the baseColor slot's if it has one, otherwise the first slot that does
+    const std::array<const tg3_extras_ext*, 4> uvHosts = {&pbr.base_color_texture.ext,
+                                                          &pbr.metallic_roughness_texture.ext,
+                                                          &gm.normal_texture.ext, &gm.emissive_texture.ext};
+    for (const tg3_extras_ext* h : uvHosts)
+        if (readUvTransform(*h, v.uvOffset, v.uvScale, &v.uvRotation, fileBase))
+            break;
     v.hasNormal = gm.normal_texture.index >= 0;
     if (v.hasNormal)
         v.normalScale = (float)gm.normal_texture.scale;
@@ -670,6 +707,9 @@ entt::entity materialFor(GltfCtx& c, int32_t matIdx) {
         mat.refraction = v.refraction;
     if (v.ior > 0.0f)
         mat.ior = v.ior;
+    mat.uvOffset = V2{v.uvOffset[0], v.uvOffset[1]};
+    mat.uvScale = V2{v.uvScale[0], v.uvScale[1]};
+    mat.uvRotation = v.uvRotation;
     if (v.hasSsss)
         mat.ssssWeight = v.ssssWeight;
     return c.materials[matIdx] = e;
@@ -1084,6 +1124,12 @@ std::string matKeyFor(GltfTblCtx& c, int32_t matIdx, GltfTableData& out) {
             mf.push_back(fNum("ior", v.ior));
         if (v.hasSsss)
             mf.push_back(fVec("ssssWeight", &v.ssssWeight.x, 3));
+        if (v.uvOffset[0] != 0.0f || v.uvOffset[1] != 0.0f)
+            mf.push_back(fVec("uvOffset", v.uvOffset, 2));
+        if (v.uvScale[0] != 1.0f || v.uvScale[1] != 1.0f)
+            mf.push_back(fVec("uvScale", v.uvScale, 2));
+        if (v.uvRotation != 0.0f)
+            mf.push_back(fNum("uvRotation", v.uvRotation));
     }
     out.nodes[key]["Material"] = std::move(mf);
     out.keys.push_back(key);

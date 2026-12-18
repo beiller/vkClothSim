@@ -14,6 +14,7 @@ enum class FieldKind : uint8_t {
     Checkbox,
     Color,
     DragV3,
+    Vec2,
     Ref,
     Str,
     StrArr,
@@ -64,7 +65,8 @@ static const FieldDesc kTransform[] = {
     {"qw", OFF(Transform, quat) + 12, FieldKind::SliderF, -1.0f, 1.0f},
 };
 /// Material | PBR material: baseColor/emissive (vec3), metallic/roughness [0,1], up to 5 texture refs
-/// (tex/texMR/texNormal/texEmissive/texTransmission), alphaMode 0=opaque 1=mask 2=blend, SSS and refraction
+/// (tex/texMR/texNormal/texEmissive/texTransmission), alphaMode 0=opaque 1=mask 2=blend, SSS and refraction,
+/// and a UV transform (uvOffset/uvScale/uvRotation) applied to every fetch - glTF KHR_texture_transform
 static const FieldDesc kMaterial[] = {
     /// albedo RGB (0..1); multiplied with tex when present
     {"baseColor", OFF(Material, baseColor), FieldKind::Color},
@@ -74,6 +76,12 @@ static const FieldDesc kMaterial[] = {
     {"roughness", OFF(Material, roughness), FieldKind::SliderF, 0.0f, 1.0f},
     /// unlit HDR emission added to the color; multiplied by texEmissive when present
     {"emissive", OFF(Material, emissive), FieldKind::Color},
+    /// UV translation added to every fetch of this material's textures; samplers wrap, so animating it scrolls
+    {"uvOffset", OFF(Material, uvOffset), FieldKind::Vec2},
+    /// UV tiling: fetches divide uv by this before rotation and offset; >1 shrinks the image, <0 mirrors it
+    {"uvScale", OFF(Material, uvScale), FieldKind::Vec2},
+    /// UV rotation in radians, counter-clockwise about the UV origin (glTF KHR_texture_transform rotation)
+    {"uvRotation", OFF(Material, uvRotation), FieldKind::SliderF, -6.28318548f, 6.28318548f},
     /// base-color texture entity (Texture or GPUTexture)
     {"tex", OFF(Material, tex), FieldKind::Ref},
     /// glTF metallicRoughness texture (G = roughness, B = metallic)
@@ -609,10 +617,17 @@ static const FieldDesc kUISame[] = {
     /// extra horizontal gap before the next widget, in px (0 = default item spacing)
     {"gap", OFF(UISame, gap), FieldKind::SliderF, 0.0f, 200.0f},
 };
+/// UIGroup | layout marker: brackets widgets into one item, so a two-line block sits beside a row (see UISame)
+static const FieldDesc kUIGroup[] = {
+    /// false opens the group here, true closes it; every open needs its matching close
+    {"close", OFF(UIGroup, close), FieldKind::Checkbox},
+};
 /// UIText | a static (or bound) text line
 static const FieldDesc kUIText[] = {
     /// the text to show (live-updates when bound via Bind)
     {"label", OFF(UIText, label), FieldKind::Str},
+    /// px of flow to reserve (0 = the text's own width): keeps a changing number from moving its neighbours
+    {"w", OFF(UIText, w), FieldKind::SliderF, 0.0f, 400.0f},
 };
 /// UIImage | a bare glyph in the layout flow (a heart beside a number); no button, no interaction
 static const FieldDesc kUIImage[] = {
@@ -706,6 +721,7 @@ static const TypeDesc kTypes[] = {
     {"UIWindow", kUIWindow},
     {"UITab", kUITab},
     {"UISame", kUISame},
+    {"UIGroup", kUIGroup},
     {"UIText", kUIText},
     {"UIImage", kUIImage},
     {"UISection", kUISection},

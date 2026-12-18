@@ -22,6 +22,8 @@ inline int fieldBytes(FieldKind k) {
     case FieldKind::Color:
     case FieldKind::DragV3:
         return 12;
+    case FieldKind::Vec2:
+        return 8;
     case FieldKind::Quat:
         return 16;
     case FieldKind::Ref:

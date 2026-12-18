@@ -202,8 +202,9 @@ static bool applySet(const UrlRef& r, const float* vals, int n, std::string& err
     switch (r.field->kind) {
     case FieldKind::SliderF:
     case FieldKind::Color:
-    case FieldKind::DragV3: {
-        const int want = r.field->kind == FieldKind::SliderF ? 1 : 3;
+    case FieldKind::DragV3:
+    case FieldKind::Vec2: {
+        const int want = r.field->kind == FieldKind::SliderF ? 1 : (r.field->kind == FieldKind::Vec2 ? 2 : 3);
         if (n != want) {
             err = "field expects " + std::to_string(want) + " value(s)";
             return false;
@@ -253,8 +254,9 @@ static bool applyGet(const UrlRef& r, float* vals, int maxN, int& n, std::string
     switch (r.field->kind) {
     case FieldKind::SliderF:
     case FieldKind::Color:
-    case FieldKind::DragV3: {
-        const int want = r.field->kind == FieldKind::SliderF ? 1 : 3;
+    case FieldKind::DragV3:
+    case FieldKind::Vec2: {
+        const int want = r.field->kind == FieldKind::SliderF ? 1 : (r.field->kind == FieldKind::Vec2 ? 2 : 3);
         if (maxN < want) {
             err = "field expects " + std::to_string(want) + " value(s)";
             return false;

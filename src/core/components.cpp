@@ -86,6 +86,7 @@ static std::span<const CompReg> comps() {
         CMP(UIWindow),
         CMP(UITab),
         CMP(UISame),
+        CMP(UIGroup),
         CMP(UIText),
         CMP(UIImage),
         CMP(UISection),
@@ -173,8 +174,9 @@ static bool writeField(const TypeDesc* t, void* b, const CompField& f, std::stri
     }
     case FieldKind::Color:
     case FieldKind::DragV3:
+    case FieldKind::Vec2:
     case FieldKind::Quat: {
-        const int want = d->kind == FieldKind::Quat ? 4 : 3;
+        const int want = d->kind == FieldKind::Quat ? 4 : (d->kind == FieldKind::Vec2 ? 2 : 3);
         if (!checkShape(f, std::to_string(want) + " values", err) || !fieldValue(f, src, len) || len != want) {
             err = "field '" + f.name + "' expects " + std::to_string(want) + " values, got " + std::to_string(len);
             return false;

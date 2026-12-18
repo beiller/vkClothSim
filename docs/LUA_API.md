@@ -95,6 +95,7 @@ Do not edit by hand; re-run the generator after API changes. Every function must
   - [UIWindow](#uiwindow)
   - [UITab](#uitab)
   - [UISame](#uisame)
+  - [UIGroup](#uigroup)
   - [UIText](#uitext)
   - [UIImage](#uiimage)
   - [UISection](#uisection)
@@ -640,6 +641,14 @@ layout marker: the next sibling widget draws on this row (toolbars, item grids)
 |---|---|---|---|
 | gap | number | [0.0, 200.0] | extra horizontal gap before the next widget, in px (0 = default item spacing) |
 
+### UIGroup
+
+layout marker: brackets widgets into one item, so a two-line block sits beside a row (see UISame)
+
+| field | type | range | description |
+|---|---|---|---|
+| close | bool |  | false opens the group here, true closes it; every open needs its matching close |
+
 ### UIText
 
 a static (or bound) text line
@@ -647,6 +656,7 @@ a static (or bound) text line
 | field | type | range | description |
 |---|---|---|---|
 | label | string |  | the text to show (live-updates when bound via Bind) |
+| w | number | [0.0, 400.0] | px of flow to reserve (0 = the text's own width): keeps a changing number from moving its neighbours |
 
 ### UIImage
 
@@ -725,7 +735,7 @@ a 3D drag gizmo; `change_url` is called with this entity as arg 1 while the user
 
 ### Material
 
-PBR material: baseColor/emissive (vec3), metallic/roughness [0,1], up to 5 texture refs (tex/texMR/texNormal/texEmissive/texTransmission), alphaMode 0=opaque 1=mask 2=blend, SSS and refraction
+PBR material: baseColor/emissive (vec3), metallic/roughness [0,1], up to 5 texture refs (tex/texMR/texNormal/texEmissive/texTransmission), alphaMode 0=opaque 1=mask 2=blend, SSS and refraction, and a UV transform (uvOffset/uvScale/uvRotation) applied to every fetch - glTF KHR_texture_transform
 
 | field | type | range | description |
 |---|---|---|---|
@@ -733,6 +743,9 @@ PBR material: baseColor/emissive (vec3), metallic/roughness [0,1], up to 5 textu
 | metallic | number | [0.0, 1.0] | metalness 0..1 (1 = pure metal, no diffuse lobe) |
 | roughness | number | [0.0, 1.0] | surface roughness 0..1 (0 = mirror-like) |
 | emissive | vec3 |  | unlit HDR emission added to the color; multiplied by texEmissive when present |
+| uvOffset | Vec2 |  | UV translation added to every fetch of this material's textures; samplers wrap, so animating it scrolls |
+| uvScale | Vec2 |  | UV tiling: fetches divide uv by this before rotation and offset; >1 shrinks the image, <0 mirrors it |
+| uvRotation | number | [-6.28318548, 6.28318548] | UV rotation in radians, counter-clockwise about the UV origin (glTF KHR_texture_transform rotation) |
 | tex | entity-ref |  | base-color texture entity (Texture or GPUTexture) |
 | texMR | entity-ref |  | glTF metallicRoughness texture (G = roughness, B = metallic) |
 | texNormal | entity-ref |  | normal map; strength scaled by normalScale |
