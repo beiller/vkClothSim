@@ -182,14 +182,33 @@ void stepMouse(Engine& w) {
     }
     double cx, cy;
     glfwGetCursorPos(app->glfwWindow(), &cx, &cy);
+    // Deltas are measured off the raw stream rather than off last frame's reported x/y: a captured cursor cannot be
+    // warped on every platform, and while it is captured x/y reports the centre of the window (the crosshair), which is
+    // what screen-space picking wants.
+    const bool captured = glfwGetInputMode(app->glfwWindow(), GLFW_CURSOR) == GLFW_CURSOR_DISABLED;
+    static double sRawX = cx;
+    static double sRawY = cy;
+    const double dx = cx - sRawX;
+    const double dy = cy - sRawY;
+    sRawX = cx;
+    sRawY = cy;
     // a widget press consumes the click: while any UI context has an active item, scene scripts see no
     // button edges (checked across all contexts - GetCurrentContext only reflects the last-drawn canvas)
     const bool wantCap = uiMouseItemActive();
     const int btns[4] = {GLFW_MOUSE_BUTTON_LEFT, GLFW_MOUSE_BUTTON_RIGHT, GLFW_MOUSE_BUTTON_MIDDLE,
                          GLFW_MOUSE_BUTTON_4};
     reg.view<MouseInput>().each([&](auto, MouseInput& mi) {
-        mi.x = (float)cx;
-        mi.y = (float)cy;
+        mi.dx = (float)dx;
+        mi.dy = (float)dy;
+        if (captured) {
+            int ww = 0, wh = 0;
+            glfwGetWindowSize(app->glfwWindow(), &ww, &wh);
+            mi.x = 0.5f * ww;
+            mi.y = 0.5f * wh;
+        } else {
+            mi.x = (float)cx;
+            mi.y = (float)cy;
+        }
         mi.wheel = (float)s_scrollY;
         s_scrollY = 0.0;
         for (int i = 0; i < 4; ++i)

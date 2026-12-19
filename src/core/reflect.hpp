@@ -406,12 +406,16 @@ static const FieldDesc kControllerInput[] = {
     /// slider alias for the aim quaternion w (read-only)
     {"aim_qw", OFF(ControllerInput, aimQuat) + 12, FieldKind::SliderF, -1.0f, 1.0f},
 };
-/// MouseInput | mouse state: x/y position, button_0..3
+/// MouseInput | mouse state: x/y position, dx/dy movement, button_0..3
 static const FieldDesc kMouseInput[] = {
     /// cursor X in window pixels (read-only)
     {"x", OFF(MouseInput, x), FieldKind::SliderF, 0.0f, 3840.0f},
     /// cursor Y in window pixels (read-only)
     {"y", OFF(MouseInput, y), FieldKind::SliderF, 0.0f, 2160.0f},
+    /// cursor movement in X since last frame, window pixels (read-only; the look source while the cursor is captured)
+    {"dx", OFF(MouseInput, dx), FieldKind::SliderF, -500.0f, 500.0f},
+    /// cursor movement in Y since last frame, window pixels (read-only)
+    {"dy", OFF(MouseInput, dy), FieldKind::SliderF, -500.0f, 500.0f},
     /// scroll delta since last frame, positive = up (read-only; zeroed each stepMouse)
     {"wheel", OFF(MouseInput, wheel), FieldKind::SliderF, -10.0f, 10.0f},
     /// left mouse button held (read-only; frozen while ImGui has the mouse)

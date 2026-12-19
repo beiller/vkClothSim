@@ -81,6 +81,8 @@ Do not edit by hand; re-run the generator after API changes. Every function must
 - [input](#input)
   - [`input.key_down(kb: entity, code: number) -> bool`](#inputkeydownkb-entity-code-number---bool)
   - [`input.mouse_grabbed([b]) -> bool`](#inputmousegrabbedb---bool)
+  - [`input.cursor_mode([mode]) -> number`](#inputcursormodemode---number)
+  - [`input.cursor_center() -> x, y`](#inputcursorcenter---x-y)
 - [animation](#animation)
   - [`animation.retarget(srcClip: entity, dstNs: string, hipPosScale?: number, keepWorld?: bool) -> newClipEntity`](#animationretargetsrcclip-entity-dstns-string-hipposscale-number-keepworld-bool---newclipentity)
 - [components (emplace / replace)](#components-emplace--replace)
@@ -126,6 +128,7 @@ Do not edit by hand; re-run the generator after API changes. Every function must
   - [ControllerInput](#controllerinput)
   - [MouseInput](#mouseinput)
   - [Renderable](#renderable)
+  - [Instances](#instances)
   - [Texture](#texture)
   - [Geometry](#geometry)
   - [Skeleton](#skeleton)
@@ -506,6 +509,14 @@ true while key `code` (a GLFW key code, e.g. 65 = 'A', 32 = space) is held on th
 ### `input.mouse_grabbed([b]) -> bool`
 
 get/set whether a scene script is actively grabbing a body with the mouse. camera.lua stops LMB orbiting while this is true, so a grab-drag doesn't spin the view.
+
+### `input.cursor_mode([mode]) -> number`
+
+get/set the window cursor mode: 0 normal, 1 hidden, 2 captured for mouse-look (pointer invisible, position free). Returns the mode in effect. A captured cursor stops reaching widgets, so release it before a scene wants clicks on its own HUD.
+
+### `input.cursor_center() -> x, y`
+
+warp the window cursor to the middle of the window and return that position in window pixels. Called every frame with cursor_mode 2, look deltas stay small and screen-space picking stays centred.
 
 ## animation
 
@@ -1031,6 +1042,14 @@ makes an entity renderable: `geom` = geometry entity ref, noShadow, visible
 | geom | entity-ref |  | the Geometry entity to draw (defaults to the node's own Geometry in scene.spawn) |
 | noShadow | bool |  | exclude this mesh from shadow maps |
 | visible | bool |  | false hides the mesh without removing the component |
+
+### Instances
+
+N copies of this entity's geometry + material drawn in one call (visual only: no per-instance collider, script or entity). Put it on the same entity as Renderable.
+
+| field | type | range | description |
+|---|---|---|---|
+| poses | number[] |  | flat array of 10 floats per instance: x,y,z, qx,qy,qz,qw, sx,sy,sz; composed onto this entity's own Transform |
 
 ### Texture
 

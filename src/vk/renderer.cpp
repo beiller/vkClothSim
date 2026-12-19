@@ -177,6 +177,9 @@ int Renderer::addMesh(const Mesh& mesh) {
     GpuMesh g;
     g.vtxCount = n;
     g.idxCount = (uint32_t)mesh.indices.size();
+    for (size_t v = 0; v + 2 < mesh.pos.size(); v += 3)
+        g.boundRadius =
+            std::max(g.boundRadius, glm::length(V3{mesh.pos[v], mesh.pos[v + 1], mesh.pos[v + 2]}));
     // TRANSFER bits: soft bodies copy pos→posPrev (render interpolation) at each tick start
     vkMakeBufferDev(m_dev, m_pdev, g.pos, g.posMem, attrSize,
                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
@@ -782,6 +785,11 @@ void Renderer::prepBuffers(entt::registry& reg) {
         im.alphaMode = alphaMode;
         im.refraction = refraction;
         im.visible = rend.visible;
+        // Caster sphere for the shadow passes. Soft bodies are simulated in world space against an arbitrary pin
+        // anchor, so their mesh bounds say nothing about where they are: keep them always-drawn.
+        const float scMax = std::max(
+            {glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])), glm::length(glm::vec3(model[2]))});
+        im.boundR = isSoft ? 1e9f : m_geoms[(size_t)im.geom].boundRadius * scMax;
         writeInstances(inst, model, reg.try_get<Instances>(e));
         if (ssssWeight.x > 0.0f || ssssWeight.y > 0.0f || ssssWeight.z > 0.0f)
             m_hasSss = true;

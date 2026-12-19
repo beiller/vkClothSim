@@ -10,6 +10,33 @@
 #include <cmath>
 #include <cstring>
 
+namespace {
+
+// Caster sphere vs one cube face: the 90-degree pyramid along the face's view axis, widened by the caster radius
+// (x1.5 covers the square-pyramid corners and a sphere's silhouette) and clipped to the light's shadow range.
+bool faceSeesSphere(const V3& c, float r, const V3& lightPos, float farP, const CubeFace& fc) {
+    const V3 d = c - lightPos;
+    if (glm::length(d) - r * 1.5f > farP)
+        return false;
+    const V3 fwd{-fc.back.x, -fc.back.y, -fc.back.z};
+    const float along = glm::dot(d, fwd);
+    const float side = std::max(std::abs(glm::dot(d, fc.right)), std::abs(glm::dot(d, fc.up)));
+    return side <= std::max(along, 0.0f) + r * 1.5f;
+}
+
+// Caster sphere vs a sun cascade: the light-space box its ortho covers. The eye sits up-sun, so visible view depth
+// runs from -farD (the far plane) to -0.5 (the near plane).
+bool cascadeSeesSphere(const V3& c, float r, const V3& eye, const V3& sx, const V3& sy, const V3& ld, float half,
+                       float farD) {
+    const V3 rel = c - eye;
+    const float x = glm::dot(sx, rel), y = glm::dot(sy, rel), z = glm::dot(ld, rel);
+    if (std::abs(x) > half + r || std::abs(y) > half + r)
+        return false;
+    return z <= -0.5f + r && z >= -farD - r;
+}
+
+} // namespace
+
 void Renderer::initShadow(VkApp& app) {
     const uint32_t nLayers = kMaxLights * 6;
     vkMakeCubeArrayImage(m_dev, m_pdev, m_shadowSize, nLayers, VK_FORMAT_R32_SFLOAT, m_shadowCube, m_shadowCubeMem);
@@ -134,9 +161,15 @@ void Renderer::renderShadowCubes(VkCommandBuffer cmd, const entt::registry& reg)
                 if (!rend.visible || rend.noShadow)
                     continue;
                 const int inst = instOf(e);
-                if (inst >= 0 && m_insts[(size_t)inst].alphaMode != 2 && m_insts[(size_t)inst].refraction <= 0.0f)
-                    drawInstance(cmd, m_shadowPl, m_geoms[m_insts[(size_t)inst].geom],
-                                 m_insts[(size_t)inst].set[m_slot], m_insts[(size_t)inst].instCount);
+                if (inst < 0)
+                    continue;
+                InstancedMesh& im = m_insts[(size_t)inst];
+                if (im.alphaMode == 2 || im.refraction > 0.0f)
+                    continue;
+                // A multi-instance bucket spans its whole scatter, so one sphere says nothing about it: draw always.
+                if (im.instCount == 1 && !faceSeesSphere(im.wpos, im.boundR, L.pos, L.farP, kCubeFaces[f]))
+                    continue;
+                drawInstance(cmd, m_shadowPl, m_geoms[(size_t)im.geom], im.set[m_slot], im.instCount);
             }
             vkCmdEndRenderPass(cmd);
         }
@@ -280,9 +313,15 @@ void Renderer::renderSunCascades(VkCommandBuffer cmd, const entt::registry& reg)
             if (!rend.visible || rend.noShadow)
                 continue;
             const int inst = instOf(e);
-            if (inst >= 0 && m_insts[(size_t)inst].alphaMode != 2 && m_insts[(size_t)inst].refraction <= 0.0f)
-                drawInstance(cmd, m_shadowPl, m_geoms[m_insts[(size_t)inst].geom], m_insts[(size_t)inst].set[m_slot],
-                             m_insts[(size_t)inst].instCount);
+            if (inst < 0)
+                continue;
+            InstancedMesh& im = m_insts[(size_t)inst];
+            if (im.alphaMode == 2 || im.refraction > 0.0f)
+                continue;
+            const float farD = caster + 2.0f * r + 1.0f;
+            if (im.instCount == 1 && !cascadeSeesSphere(im.wpos, im.boundR, eye, sx, sy, L, r, farD))
+                continue;
+            drawInstance(cmd, m_shadowPl, m_geoms[(size_t)im.geom], im.set[m_slot], im.instCount);
         }
         vkCmdEndRenderPass(cmd);
     }

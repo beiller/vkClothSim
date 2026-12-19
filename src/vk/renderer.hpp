@@ -113,6 +113,7 @@ private:
         VkDeviceMemory ibmem = VK_NULL_HANDLE;
         uint32_t idxCount = 0;
         uint32_t vtxCount = 0;
+        float boundRadius = 0.0f; // furthest vertex from the mesh origin: shadow culling's caster sphere
     };
 
     struct GpuTexture {
@@ -153,6 +154,7 @@ private:
         float refraction = 0.0f;
         bool visible = true;
         V3 wpos{};
+        float boundR = 0.0f; // caster sphere radius in world units; only valid for single-instance items
     };
 
     struct EnvPass {

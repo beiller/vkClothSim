@@ -2,6 +2,8 @@
 #include "core/reflect.hpp"
 #include "script/lua_util.hpp"
 #include "script/scene_script.hpp"
+#include "vk/vkapp.hpp"
+#include <GLFW/glfw3.h>
 #include <cstring>
 #include <map>
 #include <ranges>
@@ -871,6 +873,42 @@ static int lKeyDown(lua_State* L) {
     return 1;
 }
 
+/// input.cursor_mode([mode]) -> number | get/set the window cursor mode: 0 normal, 1 hidden, 2 captured for mouse-look
+/// (pointer invisible, position free). Returns the mode in effect. A captured cursor stops reaching widgets, so release
+/// it before a scene wants clicks on its own HUD.
+static int lCursorMode(lua_State* L) {
+    GLFWwindow* win = SceneScript::sSelf(L)->w().app ? SceneScript::sSelf(L)->w().app->glfwWindow() : nullptr;
+    if (!win) {
+        lua_pushinteger(L, 0);
+        return 1;
+    }
+    if (lua_gettop(L) >= 1) {
+        const int mode = (int)luaL_checkinteger(L, 1);
+        glfwSetInputMode(win, GLFW_CURSOR, mode == 2 ? GLFW_CURSOR_DISABLED
+                                                     : (mode == 1 ? GLFW_CURSOR_HIDDEN : GLFW_CURSOR_NORMAL));
+    }
+    const int cur = glfwGetInputMode(win, GLFW_CURSOR);
+    lua_pushinteger(L, cur == GLFW_CURSOR_DISABLED ? 2 : (cur == GLFW_CURSOR_HIDDEN ? 1 : 0));
+    return 1;
+}
+
+/// input.cursor_center() -> x, y | warp the window cursor to the middle of the window and return that position in
+/// window pixels. Called every frame with cursor_mode 2, look deltas stay small and screen-space picking stays centred.
+static int lCursorCenter(lua_State* L) {
+    GLFWwindow* win = SceneScript::sSelf(L)->w().app ? SceneScript::sSelf(L)->w().app->glfwWindow() : nullptr;
+    int cx = 0, cy = 0;
+    if (win) {
+        int ww = 0, wh = 0;
+        glfwGetWindowSize(win, &ww, &wh);
+        cx = ww / 2;
+        cy = wh / 2;
+        glfwSetCursorPos(win, cx, cy);
+    }
+    lua_pushinteger(L, cx);
+    lua_pushinteger(L, cy);
+    return 2;
+}
+
 static bool s_mouseGrabbed = false; // a scene script is dragging a body with the mouse (camera.lua skips orbit while true)
 
 /// input.mouse_grabbed([b]) -> bool | get/set whether a scene script is actively grabbing a body with the mouse.
@@ -1080,4 +1118,6 @@ void luaRegisterComponents(lua_State* L, SceneScript* host) {
 void luaRegisterInputTable(lua_State* L, SceneScript* host) {
     reg(L, host, "key_down", lKeyDown);
     reg(L, host, "mouse_grabbed", lMouseGrabbed);
+    reg(L, host, "cursor_mode", lCursorMode);
+    reg(L, host, "cursor_center", lCursorCenter);
 }

@@ -286,6 +286,8 @@ struct TriggerEvent {
 struct MouseInput {
     float x = 0.0f;
     float y = 0.0f;
+    float dx = 0.0f; // cursor movement since last frame (px): the look source that survives a captured cursor
+    float dy = 0.0f;
     float wheel = 0.0f; // scroll delta since last frame (positive = up), consumed per frame
     bool buttons[4] = {};
 };
