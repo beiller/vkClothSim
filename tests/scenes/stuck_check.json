@@ -1,6 +1,0 @@
-{
-    "name": "character stuck-movement check",
-    "objects": [
-        { "name": "probe", "script": "stuck_check" }
-    ]
-}

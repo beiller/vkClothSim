@@ -1,0 +1,20 @@
+{
+    "name": "uv transform test",
+    "objects": [
+        { "name": "probe", "script": "uv_xform" },
+        {
+            "name": "cam",
+            "components": {
+                "Transform": { "pos": [0, 1.4, 4.2], "quat": [-0.087, 0, 0, 0.996] },
+                "Camera": { "fovDeg": 50, "active": true }
+            }
+        },
+        {
+            "name": "key",
+            "components": {
+                "Transform": { "pos": [2.5, 3.5, 3.5] },
+                "PointLight": { "color": [1, 1, 1], "intensity": 40, "radius": 12 }
+            }
+        }
+    ]
+}
