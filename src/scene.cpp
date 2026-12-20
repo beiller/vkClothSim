@@ -259,6 +259,8 @@ void publishTextures(Engine& w) {
 
 void publishEnvironments(Engine& w) {
     for (auto [e, env] : w.reg.view<Environment>().each()) {
+        if (const Sky* s = w.reg.try_get<Sky>(e); s && s->mode == 2)
+            continue; // a procedural sky has no authored source to publish; the renderer bakes it when it changes
         entt::entity eq = entt::null;
         if (env.tex != entt::null) {
             if (w.reg.try_get<GPUTexture>(env.tex))

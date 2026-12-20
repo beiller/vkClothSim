@@ -215,6 +215,17 @@ private:
                          uint32_t pcSize, EnvPass& out, uint32_t maxSets = 1);
     void writeEnvSet(VkDescriptorSet set);
 
+    // Sky. The procedural path renders an equirect and then hands it to the same cube/irradiance chain an HDRI
+    // goes through, so background, reflections, irradiance and fog in-scatter all read one image.
+    static constexpr uint32_t kSkyEqW = 1024, kSkyEqH = 512;
+    void initSky(VkApp& app);
+    void releaseSky();
+    void buildEnvCubes(VkApp& app);
+    void buildProceduralSky(VkApp& app, entt::entity envEnt, const Sky& sky, const SunLight& sun);
+    void writeSkySets();
+    void drawSky(VkCommandBuffer cmd);
+    static uint32_t skySignature(const Sky& sky, const SunLight& sun);
+
     struct UiTarget {
         VkRenderPass rp = VK_NULL_HANDLE;
         VkFramebuffer fb = VK_NULL_HANDLE;
@@ -268,6 +279,8 @@ private:
 
     GpuTexture m_envPre, m_envIrr;
     VkImage m_envEqImg = VK_NULL_HANDLE;
+    VkImageView m_envEqView = VK_NULL_HANDLE; // not owned: the HDRI's own view, or m_skyEq's
+    float m_envEqLumCap = 0.0f;               // half-float overflow cap of that equirect (0 = none)
     entt::entity m_envEnt = entt::null;
     entt::entity m_envEqEnt = entt::null;
     uint32_t m_envEqW = 0, m_envEqH = 0;
@@ -277,6 +290,20 @@ private:
     EnvPass m_pcCube, m_pcPref, m_pcIrr;
     VkDescriptorImageInfo m_envSpecInfo{}, m_envIrrInfo{};
     bool m_envReady = false;
+
+    // Sky background + procedural equirect (see the sky methods above)
+    VkPipeline m_skyPipe = VK_NULL_HANDLE;
+    VkPipelineLayout m_skyPl = VK_NULL_HANDLE;
+    VkDescriptorSetLayout m_skyDsl = VK_NULL_HANDLE;
+    VkDescriptorPool m_skyPool = VK_NULL_HANDLE;
+    VkDescriptorSet m_skySet[kRing] = {};
+    GpuTexture m_skyEq;
+    EnvPass m_pcSky;
+    SkyPc m_skyPc{};
+    SkyBgPc m_skyBg{}; // refreshed every frame: the analytic disc follows the sun between rebuilds
+    uint32_t m_skySig = 0;
+    int m_skyMode = 0, m_skyModeApplied = 0; // mode this frame / mode the built cubes came from
+    bool m_skyProcedural = false;
 
     CameraView m_camView{};
     float m_exposure = 1.0f;

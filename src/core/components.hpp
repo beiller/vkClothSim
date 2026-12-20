@@ -180,6 +180,19 @@ struct Environment {
     entt::entity tex = entt::null;
 };
 
+// Sky background + the environment equirect it comes from. Emplaced on the same entity as Environment; absent
+// means today's behaviour exactly (clear colour, HDRI lights the scene but is never shown).
+struct Sky {
+    int mode = 0;               // 0 off (bgColor clear), 1 show Environment.tex, 2 procedural sky into the equirect
+    float luminance = 0.35f;    // background exposure: how bright the sky you look at is (Environment.intensity
+                                // stays the image-based-lighting multiplier, so the two tune independently)
+    float turbidity = 2.2f;     // aerosol load: 1 = clean air, higher = milky horizon and redder sunsets
+    float groundAlbedo = 0.25f; // terrain below the horizon bounces this much back into the sky
+    float haze = 0.2f;          // aerosol scale height: how thick the band of milk at the horizon is
+    float sunDisc = 1.0f;       // draw the SunLight disc at its angularRadius
+    float starMul = 0.0f;       // night stars, ramped in as the sun drops below the horizon
+};
+
 struct PointLight {
     V3 color{1.0f, 0.97f, 0.92f};
     float intensity = 25.0f;
@@ -344,10 +357,10 @@ struct AnimationClip {
 struct AnimationPlayer {
     entt::entity clip = entt::null;
     float time = 0.0f, speed = 1.0f;
-    int loop = 1;         // 0=once(clamp), 1=loop, 2=pingpong
-    bool playing = false; // paused by default: imported clips start only when explicitly started
-    float strength = 1.0f;// contribution weight (0 = no-op, 1 = full). Multiple players driving the same
-                          // target field blend by relative weight (crossfade) - ANIMATION_BLEND_PLAN.md
+    int loop = 1;          // 0=once(clamp), 1=loop, 2=pingpong
+    bool playing = false;  // paused by default: imported clips start only when explicitly started
+    float strength = 1.0f; // contribution weight (0 = no-op, 1 = full). Multiple players driving the same
+                           // target field blend by relative weight (crossfade) - ANIMATION_BLEND_PLAN.md
 };
 
 struct Texture {
@@ -454,7 +467,7 @@ struct Bind {
 struct UIButton {
     std::string label;
     std::string target_url;
-    std::string icon; // asset-relative PNG (transparent ok); empty = label-only button
+    std::string icon;         // asset-relative PNG (transparent ok); empty = label-only button
     float w = 0.0f, h = 0.0f; // explicit size in px (0 = fit content), so a toolbar row stays uniform
     bool enabled = true;      // false: greyed and inert (an empty inventory slot still shows its place)
     bool selected = false;    // accent outline: the active cell of a row (equipped weapon, open tab)
@@ -469,7 +482,7 @@ struct UISection {
 
 /// a bare glyph in the layout flow (a heart beside a number): no button, no interaction
 struct UIImage {
-    std::string src;     // asset-relative PNG (transparent ok)
+    std::string src;          // asset-relative PNG (transparent ok)
     float w = 0.0f, h = 0.0f; // px; 0 = native (w follows the aspect when only h is given)
 };
 

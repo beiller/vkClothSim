@@ -55,6 +55,7 @@ static std::span<const CompReg> comps() {
         CMP(MaterialRef),
         CMP(Camera),
         CMP(Environment),
+        CMP(Sky),
         CMP(PointLight),
         CMP(SunLight),
         CMP(SoftBodyData),

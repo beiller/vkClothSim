@@ -141,6 +141,25 @@ static const FieldDesc kEnvironment[] = {
     /// HDRI texture entity for image-based lighting and reflections
     {"tex", OFF(Environment, tex), FieldKind::Ref},
 };
+/// Sky | sky background on the Environment entity: mode (0 off = today's clear colour, 1 show the HDRI,
+/// 2 procedural atmosphere), luminance (background exposure), turbidity/haze (aerosols), groundAlbedo,
+/// sunDisc and starMul. Absent = no background pass; Environment.intensity stays the IBL multiplier
+static const FieldDesc kSky[] = {
+    /// 0 off (clear colour), 1 show Environment.tex as the background, 2 procedural sky
+    {"mode", OFF(Sky, mode), FieldKind::SliderI, 0.0f, 2.0f},
+    /// background exposure: brightness of the sky you look at (independent of Environment.intensity)
+    {"luminance", OFF(Sky, luminance), FieldKind::SliderF, 0.0f, 4.0f},
+    /// aerosol load: 1 = clean air, higher = milky horizon and redder sunsets (procedural only)
+    {"turbidity", OFF(Sky, turbidity), FieldKind::SliderF, 1.0f, 10.0f},
+    /// how much light the terrain below the horizon bounces back up (procedural only)
+    {"groundAlbedo", OFF(Sky, groundAlbedo), FieldKind::SliderF, 0.0f, 1.0f},
+    /// aerosol scale height: how thick the milky band at the horizon is (procedural only)
+    {"haze", OFF(Sky, haze), FieldKind::SliderF, 0.0f, 1.0f},
+    /// draw the sun disc (sized from SunLight.angularRadius)
+    {"sunDisc", OFF(Sky, sunDisc), FieldKind::SliderF, 0.0f, 4.0f},
+    /// night star brightness; ramps in as the sun drops below the horizon
+    {"starMul", OFF(Sky, starMul), FieldKind::SliderF, 0.0f, 4.0f},
+};
 /// PointLight | point light: color (vec3), intensity, radius (falloff), on 0/1, shadow tuning fields
 static const FieldDesc kPointLight[] = {
     /// 0/1 switch
@@ -213,7 +232,8 @@ static const FieldDesc kSoftBodyData[] = {
     {"friction", OFF(SoftBodyData, friction), FieldKind::SliderF, 0.0f, 50.0f},
     /// distance constraints as flat {a, b, rest, k} quads (vertex indices, rest length, stiffness)
     {"cons", OFF(SoftBodyData, cons), FieldKind::FloatArr},
-    /// per-vertex pin weight in [0,1], one entry per vertex (0 = free); pulls the vertex toward its pin target with step-independent stiffness (1 = hard pin)
+    /// per-vertex pin weight in [0,1], one entry per vertex (0 = free); pulls the vertex toward its pin target with
+    /// step-independent stiffness (1 = hard pin)
     {"pinW", OFF(SoftBodyData, pinW), FieldKind::FloatArr},
     /// optional target remap: cloth vertex i takes its pin target from source vertex pinMap[i] (default identity)
     {"pinMap", OFF(SoftBodyData, pinMap), FieldKind::UIntArr},
@@ -745,6 +765,7 @@ static const TypeDesc kTypes[] = {
     {"Parent", kParent},
     {"Camera", kCamera},
     {"Environment", kEnvironment},
+    {"Sky", kSky},
     {"PointLight", kPointLight},
     {"SunLight", kSunLight},
     {"SoftBodyData", kSoftBodyData},
@@ -804,6 +825,8 @@ inline std::vector<std::pair<const TypeDesc*, std::function<const void*()>>> ent
         add("Camera", liveRef<Camera>(reg, e));
     if (reg.try_get<Environment>(e))
         add("Environment", liveRef<Environment>(reg, e));
+    if (reg.try_get<Sky>(e))
+        add("Sky", liveRef<Sky>(reg, e));
     if (reg.try_get<PointLight>(e))
         add("PointLight", liveRef<PointLight>(reg, e));
     if (reg.try_get<SunLight>(e))

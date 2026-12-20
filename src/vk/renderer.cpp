@@ -122,6 +122,7 @@ void Renderer::init(VkApp& app, int nInstances, const Mat4& viewProj) {
     m_pipeBlendCull = makeGraphicsPipeline(m_dev, app.sceneNoClearRenderPass(), mesh_vert_spv, mesh_vert_spv_len / 4,
                                            mesh_frag_spv, mesh_frag_spv_len / 4, m_pl, true, true, true, 4);
     initSss(app);
+    initSky(app); // needs m_vpUbuf (bound by the sky's vertex stage), so after the per-slot UBOs above
 
     const uint8_t white[4] = {255, 255, 255, 255};
     vkMakeImage2D(m_dev, m_pdev, 1, 1, white, m_white.img, m_white.mem, m_white.view);
@@ -178,8 +179,7 @@ int Renderer::addMesh(const Mesh& mesh) {
     g.vtxCount = n;
     g.idxCount = (uint32_t)mesh.indices.size();
     for (size_t v = 0; v + 2 < mesh.pos.size(); v += 3)
-        g.boundRadius =
-            std::max(g.boundRadius, glm::length(V3{mesh.pos[v], mesh.pos[v + 1], mesh.pos[v + 2]}));
+        g.boundRadius = std::max(g.boundRadius, glm::length(V3{mesh.pos[v], mesh.pos[v + 1], mesh.pos[v + 2]}));
     // TRANSFER bits: soft bodies copy pos→posPrev (render interpolation) at each tick start
     vkMakeBufferDev(m_dev, m_pdev, g.pos, g.posMem, attrSize,
                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
@@ -705,11 +705,6 @@ float Renderer::envIntensity(const entt::registry& reg) const {
     return 1.0f;
 }
 
-void Renderer::syncEnvironments(VkApp& app, entt::registry& reg) {
-    for (auto [e, env] : reg.view<Environment>().each())
-        buildEnvironment(app, e, resolveTex(reg, env.tex));
-}
-
 void Renderer::writeViewUbo(const CameraView& cv, float envIntensity, VkExtent2D ext, float sssCurvScale) {
     ViewUbo u{};
     std::memcpy(u.viewProj, &cv.viewProj, 64);
@@ -848,6 +843,7 @@ void Renderer::renderOpaquePass(VkCommandBuffer cmd, VkApp& app, const float bg[
     vkCmdBeginRenderPass(cmd, &spb, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdSetViewport(cmd, 0, 1, &vpt);
     vkCmdSetScissor(cmd, 0, 1, &sc);
+    drawSky(cmd); // first, with no depth test: everything below draws over it
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipe);
     setPassId(cmd, m_pl, 0.0f);
     for (const auto& im : m_insts) {
@@ -1598,6 +1594,8 @@ void Renderer::draw(VkCommandBuffer cmd, VkApp& app, uint32_t fb, entt::registry
     vkCmdEndRenderPass(cmd);
     // --shot N PATH: after frame N, dump the tonemapped swapchain image to PATH
     const bool shot = m_shotFrame > 0 && ++m_shotSeen == (uint32_t)m_shotFrame;
+    const bool skyDump = std::getenv("VKSIM_SKY_DUMP") != nullptr && m_envReady;
+    const size_t eqOff = (size_t)app.extent().width * app.extent().height * 4 + 16;
     VkBuffer shotBuf = VK_NULL_HANDLE;
     VkDeviceMemory shotMem = VK_NULL_HANDLE;
     if (shot) {
@@ -1606,8 +1604,10 @@ void Renderer::draw(VkCommandBuffer cmd, VkApp& app, uint32_t fb, entt::registry
                      VK_ACCESS_TRANSFER_READ_BIT, 1, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                      VK_PIPELINE_STAGE_TRANSFER_BIT);
         const VkExtent2D se = app.extent();
-        vkMakeBuffer(m_dev, m_pdev, shotBuf, shotMem, (VkDeviceSize)se.width * se.height * 4 + 16,
-                     VK_BUFFER_USAGE_TRANSFER_DST_BIT, nullptr);
+        size_t shotBytes = (size_t)se.width * se.height * 4 + 16;
+        if (skyDump)
+            shotBytes += (size_t)m_envEqW * m_envEqH * 16;
+        vkMakeBuffer(m_dev, m_pdev, shotBuf, shotMem, shotBytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, nullptr);
         VkBufferImageCopy bic{};
         bic.bufferImageHeight = 1;
         bic.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -1616,6 +1616,17 @@ void Renderer::draw(VkCommandBuffer cmd, VkApp& app, uint32_t fb, entt::registry
         vkImgBarrier(cmd, app.image(fb), VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                      VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_ACCESS_TRANSFER_READ_BIT, 0, 1, VK_PIPELINE_STAGE_TRANSFER_BIT,
                      VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
+        if (skyDump) {
+            vkImgBarrier(cmd, m_envEqImg, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
+                         0, VK_ACCESS_TRANSFER_READ_BIT, 1, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT);
+            VkBufferImageCopy ec{};
+            ec.bufferOffset = eqOff;
+            ec.bufferImageHeight = 1;
+            ec.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+            ec.imageExtent = {m_envEqW, m_envEqH, 1};
+            vkCmdCopyImageToBuffer(cmd, m_envEqImg, VK_IMAGE_LAYOUT_GENERAL, shotBuf, 1, &ec);
+        }
     }
     app.submit(cmd);
     if (shot) {
@@ -1637,6 +1648,12 @@ void Renderer::draw(VkCommandBuffer cmd, VkApp& app, uint32_t fb, entt::registry
         vkUnmapMemory(m_dev, shotMem);
         if (stbi_write_png(m_shotPath.c_str(), (int)se.width, (int)se.height, 4, rgba.data(), (int)se.width * 4))
             std::fprintf(stderr, "DBG SHOT: wrote %s (%ux%u)\n", m_shotPath.c_str(), se.width, se.height);
+        if (skyDump) {
+            FILE* f = std::fopen("/tmp/env_eq.f32", "wb");
+            std::fwrite((const float*)((const uint8_t*)p + eqOff), sizeof(float), (size_t)4 * m_envEqW * m_envEqH, f);
+            std::fclose(f);
+            std::fprintf(stderr, "DBG SKYDUMP: wrote /tmp/env_eq.f32\n");
+        }
         vkDestroyBuffer(m_dev, shotBuf, nullptr);
         vkFreeMemory(m_dev, shotMem, nullptr);
     }
@@ -1904,15 +1921,19 @@ void Renderer::drawXrEye(VkCommandBuffer cmd, VkApp& app, int eye, uint32_t imgI
 void Renderer::releaseEnv() {
     if (!m_envReady)
         return;
-    for (const auto& p : {m_pcCube, m_pcPref, m_pcIrr}) {
-        if (p.pool)
-            vkDestroyDescriptorPool(m_dev, p.pool, nullptr);
-        if (p.dsl)
-            vkDestroyDescriptorSetLayout(m_dev, p.dsl, nullptr);
-        if (p.pl)
-            vkDestroyPipelineLayout(m_dev, p.pl, nullptr);
-        if (p.pipe)
-            vkDestroyPipeline(m_dev, p.pipe, nullptr);
+    // Pointers, not an initializer_list of values: the list would copy, and nulling a copy leaves the real handle
+    // to be destroyed twice on the next rebuild. m_pcSky only exists for a procedural sky.
+    EnvPass* passes[] = {&m_pcCube, &m_pcPref, &m_pcIrr, &m_pcSky};
+    for (EnvPass* p : passes) {
+        if (p->pool)
+            vkDestroyDescriptorPool(m_dev, p->pool, nullptr);
+        if (p->dsl)
+            vkDestroyDescriptorSetLayout(m_dev, p->dsl, nullptr);
+        if (p->pl)
+            vkDestroyPipelineLayout(m_dev, p->pl, nullptr);
+        if (p->pipe)
+            vkDestroyPipeline(m_dev, p->pipe, nullptr);
+        *p = {};
     }
     vkFreeImage2D(m_dev, m_envPre.img, m_envPre.mem, m_envPre.view);
     vkFreeImage2D(m_dev, m_envIrr.img, m_envIrr.mem, m_envIrr.view);
@@ -1947,6 +1968,7 @@ void Renderer::shutdown() {
     vkFreeImage2D(m_dev, m_white.img, m_white.mem, m_white.view);
     vkFree(m_dev, &m_texSampler, vkDestroySampler);
     releaseEnv();
+    releaseSky();
     for (VkDescriptorPool p : m_meshPools)
         vkDestroyDescriptorPool(m_dev, p, nullptr);
     m_meshPools.clear();

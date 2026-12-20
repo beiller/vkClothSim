@@ -112,6 +112,7 @@ Do not edit by hand; re-run the generator after API changes. Every function must
   - [Parent](#parent)
   - [Camera](#camera)
   - [Environment](#environment)
+  - [Sky](#sky)
   - [PointLight](#pointlight)
   - [SunLight](#sunlight)
   - [SoftBodyData](#softbodydata)
@@ -813,6 +814,20 @@ environment lighting: intensity + environment texture ref (`tex`)
 | intensity | number | [0.0, 2.0] | in the band scenes actually use (~0.1-1.5) |
 | tex | entity-ref |  | HDRI texture entity for image-based lighting and reflections |
 
+### Sky
+
+sky background on the Environment entity: mode (0 off = today's clear colour, 1 show the HDRI, 2 procedural atmosphere), luminance (background exposure), turbidity/haze (aerosols), groundAlbedo, sunDisc and starMul. Absent = no background pass; Environment.intensity stays the IBL multiplier
+
+| field | type | range | description |
+|---|---|---|---|
+| mode | int | [0.0, 2.0] | 0 off (clear colour), 1 show Environment.tex as the background, 2 procedural sky |
+| luminance | number | [0.0, 4.0] | background exposure: brightness of the sky you look at (independent of Environment.intensity) |
+| turbidity | number | [1.0, 10.0] | aerosol load: 1 = clean air, higher = milky horizon and redder sunsets (procedural only) |
+| groundAlbedo | number | [0.0, 1.0] | how much light the terrain below the horizon bounces back up (procedural only) |
+| haze | number | [0.0, 1.0] | aerosol scale height: how thick the milky band at the horizon is (procedural only) |
+| sunDisc | number | [0.0, 4.0] | draw the sun disc (sized from SunLight.angularRadius) |
+| starMul | number | [0.0, 4.0] | night star brightness; ramps in as the sun drops below the horizon |
+
 ### PointLight
 
 point light: color (vec3), intensity, radius (falloff), on 0/1, shadow tuning fields
@@ -1021,12 +1036,14 @@ XR controller state: trigger_0/1, axis_0/1, button_0/1, active, aim pose (aim_po
 
 ### MouseInput
 
-mouse state: x/y position, button_0..3
+mouse state: x/y position, dx/dy movement, button_0..3
 
 | field | type | range | description |
 |---|---|---|---|
 | x | number | [0.0, 3840.0] | cursor X in window pixels (read-only) |
 | y | number | [0.0, 2160.0] | cursor Y in window pixels (read-only) |
+| dx | number | [-500.0, 500.0] | cursor movement in X since last frame, window pixels (read-only; the look source while the cursor is captured) |
+| dy | number | [-500.0, 500.0] | cursor movement in Y since last frame, window pixels (read-only) |
 | wheel | number | [-10.0, 10.0] | scroll delta since last frame, positive = up (read-only; zeroed each stepMouse) |
 | button_0 | bool |  | left mouse button held (read-only; frozen while ImGui has the mouse) |
 | button_1 | bool |  | right mouse button held (read-only) |

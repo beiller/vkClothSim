@@ -1,0 +1,181 @@
+#version 450
+// Procedural sky: single-scattering march through an exponential atmosphere, written into the environment
+// equirect. Because it lands in the same image an HDRI would occupy, the background, the reflection cube, the
+// irradiance cube and (later) GI bakes all read one source of truth and cannot disagree.
+//
+// Texel -> direction is the exact inverse of env_cube.comp's dirToEquirect, so the sky the eye sees and the sky
+// that lights the scene are the same picture.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(rgba16f, binding = 0) uniform writeonly image2D eqOut;
+
+// std430 push constants: must match SkyPc in src/vk/ubos.hpp (vec3 + scalar packs into one 16-byte slot).
+layout(push_constant, std430) uniform SkyParams {
+    vec3 sunDir;      // direction the light travels (SunLight.dir); the sun itself sits at -sunDir
+    float turbidity;  // aerosol load: 1 = clean air, higher = milky horizon and redder sunsets
+    vec3 sunColor;    // SunLight.color * SunLight.intensity
+    float angularRadius;
+    float groundAlbedo;
+    float haze;
+    float sunDiscMul;
+    float starMul;
+    int eqW;
+    int eqH;
+    float pad0;
+    float pad1;
+} pc;
+
+const float PI = 3.14159265;
+const float PLANET_R = 6371.0e3; // metres
+const float KAPPA = 1.0 / PLANET_R; // ray curvature per metre in the flat-with-curvature frame
+const float H_RAYLEIGH = 8.0e3;  // density scale height
+const float H_MIE = 1.2e3;       // aerosols sit lower than air, which is why the horizon milks out first
+const float G_MIE = 0.76;        // strongly forward-scattering: the sun's glow around the disc
+const vec3 BETA_R = vec3(5.8e-6, 13.5e-6, 33.1e-6); // per-metre scattering at sea level (R,G,B)
+const float OBS_H = 12.0;        // observer altitude: the equirect is baked, so it cannot follow the camera
+const float AIR_TOP = 100.0e3;   // nothing above this scatters
+const int STEPS = 32;            // march samples along the view ray; the sun's depth is analytic, not marched
+// Solar irradiance scale, calibrated against a CPU replica of this march: with the default sun (intensity 3.5,
+// turbidity 2.2, 20 deg up) the zenith lands near 0.5 and the horizon band near 3 -- a blue sky under the
+// engine's ACES curve once Sky.luminance exposes it. SunLight.intensity multiplies on top, so dimming the sun
+// dims the sky with it, which is the point.
+const float SUN_SCALE = 16.0;
+
+float hash1(vec3 p) {
+    return fract(sin(dot(p, vec3(12.9898, 78.233, 45.164))) * 43758.5453);
+}
+
+// Kasten & Young (1989) relative air mass: the slant path as a multiple of the vertical one. It diverges at the
+// horizon on purpose - that is where the long path makes the sky bright and the sun red. Below the horizon it is
+// clamped to the horizon value, which leaves twilight dim rather than black.
+float airMass(float mu) {
+    float zdeg = degrees(acos(clamp(mu, -1.0, 1.0)));
+    if (zdeg >= 89.5)
+        return 35.0;
+    return 1.0 / (cos(radians(zdeg)) + 0.50572 * pow(96.07995 - zdeg, -1.6364));
+}
+
+float phaseRayleigh(float mu) {
+    return 3.0 / (16.0 * PI) * (1.0 + mu * mu);
+}
+
+// Draine & Meehan: the Henyey-Greenstein core times a Rayleigh-like shoulder, so backscatter stays off zero
+// instead of collapsing into a pure forward spike.
+float phaseMie(float mu) {
+    float gg = G_MIE * G_MIE;
+    return (1.0 / (4.0 * PI)) * (1.0 - gg) / (2.0 + gg) * (1.0 + mu * mu) /
+           pow(max(1.0 + gg - 2.0 * G_MIE * mu, 1e-4), 1.5);
+}
+
+vec3 betaMie() {
+    float t = clamp((pc.turbidity - 1.0) / 7.0, 0.0, 1.0);
+    return vec3(mix(8.0e-6, 4.0e-5, t));
+}
+
+float hMie() {
+    return H_MIE * (1.0 + 2.0 * pc.haze);
+}
+
+// Distance along a ray of elevation sine `b` where it reaches the surface, or where it climbs out of the
+// atmosphere. Both quadratics are written in the cancellation-free form: the naive (-b + sqrt(disc)) root loses
+// every significant digit for near-horizontal rays, which is what painted a black band along the horizon.
+float tGroundHit(float b) {
+    return -2.0 * OBS_H / (b - sqrt(b * b + 2.0 * KAPPA * OBS_H));
+}
+
+float tAirTop(float b) {
+    float c = AIR_TOP - OBS_H;
+    float disc = b * b - 2.0 * KAPPA * c;
+    if (disc <= 0.0)
+        return abs(b) / KAPPA; // the ray's apex is below the air top: march to where it turns over
+    return 2.0 * c / (b + sqrt(disc));
+}
+
+// Optical depth from an altitude `h` toward the sun along its own ray (analytic: exponential density, air mass).
+vec3 opticalDepthToSun(float h, float muSun, out float odMie) {
+    float am = airMass(muSun);
+    float hm = hMie();
+    odMie = betaMie().r * hm * exp(-h / hm) * am;
+    return BETA_R * H_RAYLEIGH * exp(-h / H_RAYLEIGH) * am;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (p.x >= pc.eqW || p.y >= pc.eqH)
+        return;
+    vec2 uv = (vec2(p) + 0.5) / vec2(float(pc.eqW), float(pc.eqH));
+    float theta = (0.5 - uv.y) * PI;
+    float phi = (uv.x - 0.5) * 2.0 * PI;
+    vec3 dir = normalize(vec3(cos(theta) * cos(phi), sin(theta), cos(theta) * sin(phi)));
+    vec3 toSun = -normalize(pc.sunDir);
+
+    // Altitude along the ray in the flat-with-curvature frame: h(t) = OBS_H + dir.y*t - t*t/2R, so a horizontal
+    // ray reaches the surface at the geometric horizon (12 km from 12 m up) and a downward one sooner.
+    float mu = dot(dir, toSun);
+    bool hitsGround = dir.y < 0.0;
+    float tMax = min(hitsGround ? tGroundHit(dir.y) : tAirTop(dir.y), 150.0e3);
+    float dt = tMax / float(STEPS);
+
+    vec3 odViewR = vec3(0.0), accR = vec3(0.0), accM = vec3(0.0);
+    float odViewM = 0.0;
+    for (int i = 0; i < STEPS; ++i) {
+        float t = (float(i) + 0.5) * dt;
+        float h = OBS_H + dir.y * t - 0.5 * KAPPA * t * t;
+        if (h <= 0.0)
+            break;
+        // Local up tilts by t/R away from the observer's zenith, which is what bends the sun's ray here too.
+        float dlt = t * KAPPA;
+        float muSun = toSun.y * cos(dlt) + mu * sin(dlt);
+        float densR = exp(-h / H_RAYLEIGH);
+        float densM = exp(-h / hMie());
+        float odSunM;
+        vec3 odSunR = opticalDepthToSun(h, muSun, odSunM);
+        // One transmittance for the whole sun -> here -> eye path: the accumulated view depth plus this point's
+        // own depth toward the sun. This is what turns a sunset red - the long path eats the blue first.
+        vec3 tr = exp(-(odViewR + odSunR)) * exp(-(odViewM + odSunM));
+        accR += BETA_R * densR * dt * tr;
+        accM += betaMie() * densM * dt * tr;
+        odViewR += BETA_R * densR * dt;
+        odViewM += betaMie().r * densM * dt;
+    }
+
+    vec3 col = (accR * phaseRayleigh(mu) + accM * phaseMie(mu)) * pc.sunColor * SUN_SCALE;
+
+    // Below the horizon the march stops at the surface; what arrives is that patch of ground lit by sun plus
+    // skylight, attenuated by the path back. Grazing rays integrate so much in-scatter on the way that the ground
+    // fades into the haze on its own - no extra horizon fudge factor needed.
+    if (hitsGround) {
+        float dlt = tMax * KAPPA;
+        float muSunG = toSun.y * cos(dlt) + mu * sin(dlt);
+        float odSunMg;
+        vec3 odSunRg = opticalDepthToSun(0.0, muSunG, odSunMg);
+        vec3 sunAtGround = pc.sunColor * exp(-(odSunRg + vec3(odSunMg))) * max(muSunG, 0.0);
+        col += pc.groundAlbedo * (sunAtGround + col) * exp(-odViewR) * exp(-odViewM);
+    }
+
+    // A physically sized disc is a couple of texels wide at this resolution, so it is deliberately soft here: it
+    // exists to give reflections a glint. The crisp disc the eye sees is drawn analytically by sky_bg.frag.
+    if (pc.sunDiscMul > 0.0) {
+        float r = max(pc.angularRadius * 2.5, 0.012);
+        float ang = acos(clamp(mu, -1.0, 1.0));
+        float g = exp(-pow(ang / r, 2.0)) * pc.sunDiscMul;
+        col += pc.sunColor * g * 40.0;
+    }
+
+    if (pc.starMul > 0.0) {
+        float night = smoothstep(0.03, -0.10, toSun.y);
+        if (night > 0.0 && dir.y > -0.05) {
+            vec3 q = dir * 260.0;
+            vec3 cell = floor(q);
+            float h = hash1(cell);
+            if (h > 0.982) {
+                float mag = (h - 0.982) / 0.018;
+                vec3 off = vec3(hash1(cell + 1.7), hash1(cell + 3.1), hash1(cell + 5.9)) - 0.5;
+                float dd = length(fract(q) - 0.5 - off * 0.5);
+                col += vec3(0.85, 0.9, 1.0) * mag * exp(-dd * dd * 120.0) * night * pc.starMul * 6.0;
+            }
+        }
+    }
+
+    imageStore(eqOut, p, vec4(max(col, vec3(0.0)), 1.0));
+}
