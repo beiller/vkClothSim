@@ -99,8 +99,9 @@ private:
     int m_shotFrame = -1;
     uint32_t m_shotSeen = 0;
     std::string m_shotPath;
-    int m_cntDraws = 0, m_cntInsts = 0;             // this frame's scene-pass draws / instances
-    int m_cntShadowDraws = 0, m_cntShadowInsts = 0; // this frame's shadow-pass draws / instances
+    struct DrawStats { // this frame's scene/shadow-pass draws and instances
+        int draws = 0, insts = 0, shadowDraws = 0, shadowInsts = 0;
+    } m_stats;
     void releaseUi();
     void freeUiTarget(entt::entity e);
     void onUiCanvasDestroyed(entt::registry&, entt::entity e);
@@ -167,6 +168,8 @@ private:
 
     void drawInstance(VkCommandBuffer cmd, VkPipelineLayout pl, const GpuMesh& g, VkDescriptorSet set,
                       uint32_t nInstances);
+    // Shadow passes share one caster loop; the predicate decides whether a single-instance mesh is in view.
+    template <typename Cull> void drawShadowCasters(VkCommandBuffer cmd, const entt::registry& reg, Cull&& cull);
     int allocInstance(int geom);
     // Compose this draw item's instance matrices (group world transform x each Instances pose; one identity-ish
     // matrix when the entity has no Instances) and upload them to the current ring slot. Cheap when nothing changed:
@@ -204,6 +207,7 @@ private:
     void renderFog(VkCommandBuffer cmd, VkApp& app);
     void writeTonemapUbo(float ox, float oy, float sx, float sy, float lsb);
     void drawTonemapRegion(VkCommandBuffer cmd, VkApp& app, uint32_t fb, const VkRect2D& region, bool clear);
+    static float tonemapLsb(VkFormat f);
     void ensureNoClearFbs(VkApp& app);
     static Mat4 eyeVP(const View& v);
     static VkRect2D eyeRegion(const View& v, VkExtent2D ext, int eye);
@@ -238,10 +242,6 @@ private:
 
     VkBuffer m_vpUbuf[kRing] = {};
     VkDeviceMemory m_vpMem[kRing] = {};
-    VkBuffer m_dbgBuf = VK_NULL_HANDLE;
-    VkDeviceMemory m_dbgMem = VK_NULL_HANDLE;
-    uint64_t m_dbgSize = 0;
-    bool m_dbgReadScene = false;
     VkDescriptorSetLayout m_dsl = VK_NULL_HANDLE;
     std::vector<VkDescriptorPool> m_meshPools;
     int m_poolCap = 0, m_poolUsed = 0;

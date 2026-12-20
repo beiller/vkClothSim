@@ -359,3 +359,37 @@ void Renderer::syncEnvironments(VkApp& app, entt::registry& reg) {
         return;
     }
 }
+
+float Renderer::envIntensity(const entt::registry& reg) const {
+    if (m_envEnt != entt::null)
+        if (const auto* e = reg.try_get<Environment>(m_envEnt))
+            return e->intensity;
+    return 1.0f;
+}
+
+void Renderer::releaseEnv() {
+    if (!m_envReady)
+        return;
+    // Pointers, not an initializer_list of values: the list would copy, and nulling a copy leaves the real handle
+    // to be destroyed twice on the next rebuild. m_pcSky only exists for a procedural sky.
+    EnvPass* passes[] = {&m_pcCube, &m_pcPref, &m_pcIrr, &m_pcSky};
+    for (EnvPass* p : passes) {
+        if (p->pool)
+            vkDestroyDescriptorPool(m_dev, p->pool, nullptr);
+        if (p->dsl)
+            vkDestroyDescriptorSetLayout(m_dev, p->dsl, nullptr);
+        if (p->pl)
+            vkDestroyPipelineLayout(m_dev, p->pl, nullptr);
+        if (p->pipe)
+            vkDestroyPipeline(m_dev, p->pipe, nullptr);
+        *p = {};
+    }
+    vkFreeImage2D(m_dev, m_envPre.img, m_envPre.mem, m_envPre.view);
+    vkFreeImage2D(m_dev, m_envIrr.img, m_envIrr.mem, m_envIrr.view);
+    for (VkImageView v : m_envPreMips)
+        vkDestroyImageView(m_dev, v, nullptr);
+    vkFree(m_dev, &m_envIrrArr, vkDestroyImageView);
+    vkFree(m_dev, &m_eqSampler, vkDestroySampler);
+    vkFree(m_dev, &m_cubeSampler, vkDestroySampler);
+    m_envReady = false;
+}

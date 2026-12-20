@@ -47,8 +47,9 @@ function(spirv base file)
     if(NOT _r EQUAL 0)
         message(FATAL_ERROR "glslc failed for ${base}")
     endif()
-    execute_process(COMMAND ${XXD} -i -n ${base}_spv ${GEN_DIR}/${base}.spv
-        OUTPUT_FILE ${GEN_DIR}/${base}_spv.hpp RESULT_VARIABLE _r)
+    # xxd emits external-linkage globals; make them inline variables so the headers are safe to include from
+    # any number of translation units
+    execute_process(COMMAND /bin/sh -c "${XXD} -i -n ${base}_spv ${GEN_DIR}/${base}.spv | sed -e 's/^unsigned char /inline unsigned char /' -e 's/^unsigned int /inline unsigned int /' > ${GEN_DIR}/${base}_spv.hpp" RESULT_VARIABLE _r)
     if(NOT _r EQUAL 0)
         message(FATAL_ERROR "xxd failed for ${base}")
     endif()
@@ -56,7 +57,7 @@ function(spirv base file)
     add_custom_command(
         OUTPUT ${GEN_DIR}/${base}.spv ${GEN_DIR}/${base}_spv.hpp
         COMMAND ${GLSLC_BIN} ${GLSLC_ARGS} ${file} -o ${GEN_DIR}/${base}.spv
-        COMMAND /bin/sh -c "${XXD} -i -n ${base}_spv ${GEN_DIR}/${base}.spv > ${GEN_DIR}/${base}_spv.hpp"
+        COMMAND /bin/sh -c "${XXD} -i -n ${base}_spv ${GEN_DIR}/${base}.spv | sed -e 's/^unsigned char /inline unsigned char /' -e 's/^unsigned int /inline unsigned int /' > ${GEN_DIR}/${base}_spv.hpp"
         DEPENDS ${file}
         COMMENT "glslc ${base}"
         VERBATIM)
@@ -192,7 +193,11 @@ target_link_libraries(3dsim_ui PUBLIC 3dsim_core imgui PRIVATE Vulkan::Vulkan gl
 
 add_library(3dsim_graphics STATIC
     src/vk/vkapp.cpp
+    src/vk/vkapp_swapchain.cpp
     src/vk/renderer.cpp
+    src/vk/renderer_resources.cpp
+    src/vk/renderer_post.cpp
+    src/vk/renderer_vr.cpp
     src/vk/renderer_env.cpp
     src/vk/renderer_shadow.cpp
     src/vk/graphics_server.cpp

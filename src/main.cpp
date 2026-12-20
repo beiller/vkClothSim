@@ -1,4 +1,5 @@
 #include <vulkan/vulkan.h>
+#include "options.hpp"
 
 #include <GLFW/glfw3.h>
 
@@ -68,12 +69,9 @@ double vsyncPeriodMs(GLFWwindow* win) {
 int main(int argc, char** argv) {
     VkApp app;
     int winW = 900, winH = 900;
-    if (const char* sz = std::getenv("VKSIM_SIZE")) {
-        int w, h;
-        if (std::sscanf(sz, "%dx%d", &w, &h) == 2 && w > 0 && h > 0) {
-            winW = w;
-            winH = h;
-        }
+    if (engineOptions().width > 0) {
+        winW = engineOptions().width;
+        winH = engineOptions().height;
     }
     bool wantNoVr = false, noGraphics = false, headless = false, noInterp = false, syncSubmit = false;
     int maxFrames = -1;
@@ -217,7 +215,7 @@ int main(int argc, char** argv) {
     int fpsFrames = 0;
     int64_t tickAccum = 0; // fixed-tick count, for the profile line (avg ticks/frame)
     float fps = 0.0f;
-    const bool prof = std::getenv("VKSIM_PROFILE") != nullptr;
+    const bool prof = engineOptions().profile;
     if (prof && engine.hasDevice) {
         engine.graphics.profOn() = true; // CPU command-recording times
         app.setGpuProf(true);            // GPU timestamps, folded into app.gpu when each slot's fence is waited on

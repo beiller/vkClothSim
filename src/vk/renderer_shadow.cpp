@@ -37,20 +37,37 @@ bool cascadeSeesSphere(const V3& c, float r, const V3& eye, const V3& sx, const 
 
 } // namespace
 
+template <typename Cull> void Renderer::drawShadowCasters(VkCommandBuffer cmd, const entt::registry& reg, Cull&& cull) {
+    for (auto [e, rend] : reg.view<Renderable>().each()) {
+        if (!rend.visible || rend.noShadow)
+            continue;
+        const int inst = instOf(e);
+        if (inst < 0)
+            continue;
+        InstancedMesh& im = m_insts[(size_t)inst];
+        if (im.alphaMode == 2 || im.refraction > 0.0f)
+            continue;
+        // A multi-instance bucket spans its whole scatter, so one sphere says nothing about it: draw always.
+        if (im.instCount == 1 && !cull(im))
+            continue;
+        drawInstance(cmd, m_shadowPl, m_geoms[(size_t)im.geom], im.set[m_slot], im.instCount);
+    }
+}
+
 void Renderer::initShadow(VkApp& app) {
     const uint32_t nLayers = kMaxLights * 6;
     vkMakeCubeArrayImage(m_dev, m_pdev, m_shadowSize, nLayers, VK_FORMAT_R32_SFLOAT, m_shadowCube, m_shadowCubeMem);
     vkMakeDepthCubeImage(m_dev, m_pdev, m_shadowSize, m_shadowDepth, m_shadowDepthMem);
     for (uint32_t l = 0; l < nLayers; ++l)
-        vkMakeSubresourceView(m_dev, m_shadowCube, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R32_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT, 0, l, 1,
-                              m_shadowColorFace[l]);
+        vkMakeSubresourceView(m_dev, m_shadowCube, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R32_SFLOAT,
+                              VK_IMAGE_ASPECT_COLOR_BIT, 0, l, 1, m_shadowColorFace[l]);
     for (uint32_t f = 0; f < 6; ++f)
-        vkMakeSubresourceView(m_dev, m_shadowDepth, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT, 0, f, 1,
-                              m_shadowDepthFace[f]);
-    vkMakeSubresourceView(m_dev, m_shadowCube, VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, VK_FORMAT_R32_SFLOAT, VK_IMAGE_ASPECT_COLOR_BIT, 0, 0,
-                          nLayers, m_shadowSampleView);
-    vkMakeSamplerEx(m_dev, m_pdev, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, false, 0.0f,
-                    1.0f, m_shadowSampler);
+        vkMakeSubresourceView(m_dev, m_shadowDepth, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_D32_SFLOAT,
+                              VK_IMAGE_ASPECT_DEPTH_BIT, 0, f, 1, m_shadowDepthFace[f]);
+    vkMakeSubresourceView(m_dev, m_shadowCube, VK_IMAGE_VIEW_TYPE_CUBE_ARRAY, VK_FORMAT_R32_SFLOAT,
+                          VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, nLayers, m_shadowSampleView);
+    vkMakeSamplerEx(m_dev, m_pdev, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, false,
+                    0.0f, 1.0f, m_shadowSampler);
     m_shadowInfo = {m_shadowSampler, m_shadowSampleView, VK_IMAGE_LAYOUT_GENERAL};
 
     VkAttachmentDescription att[2]{};
@@ -157,20 +174,9 @@ void Renderer::renderShadowCubes(VkCommandBuffer cmd, const entt::registry& reg)
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipe);
             vkCmdPushConstants(cmd, m_shadowPl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                                sizeof(Pc), &pc);
-            for (auto [e, rend] : reg.view<Renderable>().each()) {
-                if (!rend.visible || rend.noShadow)
-                    continue;
-                const int inst = instOf(e);
-                if (inst < 0)
-                    continue;
-                InstancedMesh& im = m_insts[(size_t)inst];
-                if (im.alphaMode == 2 || im.refraction > 0.0f)
-                    continue;
-                // A multi-instance bucket spans its whole scatter, so one sphere says nothing about it: draw always.
-                if (im.instCount == 1 && !faceSeesSphere(im.wpos, im.boundR, L.pos, L.farP, kCubeFaces[f]))
-                    continue;
-                drawInstance(cmd, m_shadowPl, m_geoms[(size_t)im.geom], im.set[m_slot], im.instCount);
-            }
+            drawShadowCasters(cmd, reg, [&](const InstancedMesh& im) {
+                return faceSeesSphere(im.wpos, im.boundR, L.pos, L.farP, kCubeFaces[f]);
+            });
             vkCmdEndRenderPass(cmd);
         }
     }
@@ -188,8 +194,8 @@ void Renderer::initSunShadow() {
     for (uint32_t c = 0; c < kSunCascades; ++c) {
         vkMakeSubresourceView(m_dev, m_sunShadow, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_R32_SFLOAT,
                               VK_IMAGE_ASPECT_COLOR_BIT, 0, c, 1, m_sunLayer[c]);
-        vkMakeSubresourceView(m_dev, m_sunDepth, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_D32_SFLOAT,
-                              VK_IMAGE_ASPECT_DEPTH_BIT, 0, c, 1, m_sunDepthLayer[c]);
+        vkMakeSubresourceView(m_dev, m_sunDepth, VK_IMAGE_VIEW_TYPE_2D, VK_FORMAT_D32_SFLOAT, VK_IMAGE_ASPECT_DEPTH_BIT,
+                              0, c, 1, m_sunDepthLayer[c]);
         const VkImageView atts[2] = {m_sunLayer[c], m_sunDepthLayer[c]};
         makeFramebuffer(m_dev, m_shadowRp, m_sunShadowSize, m_sunShadowSize, atts, 2, m_sunFb[c]);
     }
@@ -309,26 +315,15 @@ void Renderer::renderSunCascades(VkCommandBuffer cmd, const entt::registry& reg)
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_sunPipe);
         vkCmdPushConstants(cmd, m_shadowPl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Pc),
                            &pc);
-        for (auto [e, rend] : reg.view<Renderable>().each()) {
-            if (!rend.visible || rend.noShadow)
-                continue;
-            const int inst = instOf(e);
-            if (inst < 0)
-                continue;
-            InstancedMesh& im = m_insts[(size_t)inst];
-            if (im.alphaMode == 2 || im.refraction > 0.0f)
-                continue;
-            const float farD = caster + 2.0f * r + 1.0f;
-            if (im.instCount == 1 && !cascadeSeesSphere(im.wpos, im.boundR, eye, sx, sy, L, r, farD))
-                continue;
-            drawInstance(cmd, m_shadowPl, m_geoms[(size_t)im.geom], im.set[m_slot], im.instCount);
-        }
+        const float farD = caster + 2.0f * r + 1.0f;
+        drawShadowCasters(cmd, reg, [&](const InstancedMesh& im) {
+            return cascadeSeesSphere(im.wpos, im.boundR, eye, sx, sy, L, r, farD);
+        });
         vkCmdEndRenderPass(cmd);
     }
 
     vkWriteBuffer(m_dev, m_sunMem[m_slot], &u, sizeof(SunUbo));
     vkImgBarrier(cmd, m_sunShadow, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
                  VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, 1,
-                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
-                 kSunCascades);
+                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, kSunCascades);
 }
