@@ -1,0 +1,103 @@
+{
+    "name": "mountain",
+    "objects": [
+        {
+            "name": "env",
+            "components": {
+                "Environment": { "intensity": 0.14 },
+                "Sky": {
+                    "mode": 2,
+                    "luminance": 0.5,
+                    "turbidity": 1.0,
+                    "groundAlbedo": 0.15,
+                    "haze": 0.12,
+                    "sunDisc": 0.5,
+                    "starMul": 0.0
+                }
+            }
+        },
+        {
+            "name": "sun",
+            "components": {
+                "SunLight": {
+                    "dir": [0.60, -0.50, -0.25],
+                    "color": [1.0, 0.93, 0.80],
+                    "intensity": 3.8,
+                    "angularRadius": 0.009,
+                    "shadowRange": 500
+                }
+            }
+        },
+        {
+            "name": "cam",
+            "components": {
+                "Transform": { "pos": [0, 0.6, 60], "quat": [0.1908, 0, 0, 0.9816] },
+                "Camera": { "fovDeg": 75, "nearP": 0.1, "farP": 2000, "active": true }
+            },
+            "script": "scenes/camera"
+        },
+        { "name": "tex_mountain_color", "components": { "Texture": { "path": "local/textures/Ground111_1K-JPG_Color.jpg", "space": "srgb" } } },
+        { "name": "tex_mountain_normal", "components": { "Texture": { "path": "local/textures/Ground111_1K-JPG_NormalGL.jpg" } } },
+        { "name": "mat_ground", "components": { "Material": { "baseColor": [0.24, 0.36, 0.15], "roughness": 0.95 } } },
+        { "name": "mat_terrain", "components": { "Material": { "baseColor": [0.20, 0.32, 0.14], "roughness": 0.92 } } },
+        { "name": "mat_mountain", "components": { "Material": { "baseColor": [0.13, 0.20, 0.13], "roughness": 1.0 } } },
+        { "name": "mountain", "script": "scenes/mountain" }
+    ],
+    "set": {
+        "settings.RenderSettings.renderScale": 2.0
+    },
+    "components": {
+        "RenderSettings": {
+            "fovDeg": 75.0,
+            "fogEnable": 0.0,
+            "fogDensity": 0.0018,
+            "fogAlbedo": [0.55, 0.68, 0.85],
+            "fogG": 0.15,
+            "fogResolutionScale": 2.0,
+            "fogAmbient": 0.15,
+            "fogSunMul": 1.0,
+            "fogLightMul": 1.0,
+            "exposure": 0.75
+        }
+    },
+    "ui": {
+        "title": "mountain / summer forest",
+        "hidden": true,
+        "size": [340, 700],
+        "pos": [-0.85, 9.5, 42],
+        "widgets": [
+            { "type": "slider-i", "label": "mode (0 off 1 hdri 2 proc)", "bind": "env.Sky.mode", "lo": 0, "hi": 2, "fmt": "%.0f" },
+            { "type": "slider-f", "label": "sky exposure", "bind": "env.Sky.luminance", "lo": 0, "hi": 4 },
+            { "type": "slider-f", "label": "turbidity", "bind": "env.Sky.turbidity", "lo": 1, "hi": 10 },
+            { "type": "slider-f", "label": "haze", "bind": "env.Sky.haze", "lo": 0, "hi": 1 },
+            { "type": "slider-f", "label": "ground albedo", "bind": "env.Sky.groundAlbedo", "lo": 0, "hi": 1 },
+            { "type": "slider-f", "label": "sun disc", "bind": "env.Sky.sunDisc", "lo": 0, "hi": 4 },
+            { "type": "slider-f", "label": "stars", "bind": "env.Sky.starMul", "lo": 0, "hi": 4 },
+            {
+                "type": "section",
+                "label": "sun",
+                "collapsible": false,
+                "children": [
+                    { "type": "drag-v3", "label": "dir", "bind": "sun.SunLight.dir" },
+                    { "type": "slider-f", "label": "intensity", "bind": "sun.SunLight.intensity", "lo": 0, "hi": 10 }
+                ]
+            },
+            {
+                "type": "section",
+                "label": "tone",
+                "children": [
+                    { "type": "slider-f", "label": "exposure", "bind": "settings.RenderSettings.exposure" },
+                    { "type": "slider-f", "label": "ibl intensity", "bind": "env.Environment.intensity" }
+                ]
+            },
+            {
+                "type": "section",
+                "label": "terrain",
+                "children": [
+                    { "type": "color", "label": "base color", "bind": "mat_terrain.Material.baseColor" },
+                    { "type": "slider-f", "label": "roughness", "bind": "mat_terrain.Material.roughness", "lo": 0, "hi": 1 }
+                ]
+            }
+        ]
+    }
+}

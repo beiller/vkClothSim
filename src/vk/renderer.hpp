@@ -40,7 +40,8 @@ public:
     int textureFor(entt::entity e, entt::registry& reg);
     entt::entity resolveTex(entt::registry& reg, entt::entity e);
     void syncEnvironments(VkApp& app, entt::registry& reg);
-    void addGpuTexture(entt::entity e, const void* data, uint32_t w, uint32_t h, TexelFormat fmt, float lumCap = 0.0f);
+    void addGpuTexture(entt::entity e, const void* data, uint32_t w, uint32_t h, TexelFormat fmt, float lumCap = 0.0f,
+                       const std::vector<std::vector<uint8_t>>* cpuMips = nullptr);
     VkImage gpuTextureImage(entt::entity e) const {
         const auto it = m_entTex.find(e);
         return (it != m_entTex.end() && it->second < (int)m_texs.size() && m_texs[it->second].img != VK_NULL_HANDLE)

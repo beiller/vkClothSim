@@ -66,8 +66,8 @@ void Renderer::init(VkApp& app, int nInstances, const Mat4& viewProj) {
     vkMakeImage2D(m_dev, m_pdev, 1, 1, white, m_white.img, m_white.mem, m_white.view);
     const uint8_t neutralNrm[4] = {128, 128, 255, 255};
     vkMakeImage2D(m_dev, m_pdev, 1, 1, neutralNrm, m_neutralNrm.img, m_neutralNrm.mem, m_neutralNrm.view);
-    vkMakeSamplerEx(m_dev, m_pdev, VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_REPEAT, true, 0.0f, 16.0f,
-                    m_texSampler);
+    vkMakeSamplerEx(m_dev, m_pdev, VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_REPEAT, true,
+                    VK_LOD_CLAMP_NONE, 16.0f, m_texSampler);
 
     for (int s = 0; s < kRing; ++s)
         vkMakeBuffer(m_dev, m_pdev, m_tmUbuf[s], m_tmMem[s], 32, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, nullptr);
@@ -326,7 +326,8 @@ void Renderer::renderOpaquePass(VkCommandBuffer cmd, VkApp& app, const float bg[
     drawSky(cmd); // first, with no depth test: everything below draws over it
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipe);
     setPassId(cmd, m_pl, 0.0f);
-    for (const auto& im : m_insts) {
+    for (size_t ii = 0; ii < m_insts.size(); ++ii) {
+        const auto& im = m_insts[ii];
         if (!im.visible || im.dead || im.alphaMode == 2 || im.refraction > 0.0f)
             continue;
         drawInstance(cmd, m_pl, m_geoms[im.geom], im.set[m_slot], im.instCount);

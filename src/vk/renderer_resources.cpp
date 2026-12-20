@@ -39,6 +39,167 @@ float hdrLumCap(const std::vector<float>& rgb) {
     return hi > 60000.0f ? 60000.0f : 0.0f;
 }
 
+struct AlphaCoverageModel {
+    std::vector<float> sortedAlpha;
+
+    float coverage(float threshold, float scale) const {
+        if (threshold >= 1.0f || scale <= 0.0f || sortedAlpha.empty())
+            return 0.0f;
+        const float cutoff = threshold / scale;
+        const auto firstAbove = std::upper_bound(sortedAlpha.begin(), sortedAlpha.end(), cutoff);
+        return static_cast<float>(sortedAlpha.end() - firstAbove) / static_cast<float>(sortedAlpha.size());
+    }
+};
+
+AlphaCoverageModel makeAlphaCoverageModel(const std::vector<uint8_t>& rgba, uint32_t w, uint32_t h) {
+    AlphaCoverageModel model;
+    if (rgba.empty() || w == 0 || h == 0)
+        return model;
+    const uint32_t cellW = std::max(1u, w - 1);
+    const uint32_t cellH = std::max(1u, h - 1);
+    const uint32_t right = w == 1 ? 0 : 1;
+    const uint32_t down = h == 1 ? 0 : 1;
+    model.sortedAlpha.reserve(static_cast<size_t>(cellW) * cellH * 16);
+    for (uint32_t y = 0; y < cellH; ++y) {
+        for (uint32_t x = 0; x < cellW; ++x) {
+            const size_t i00 = (static_cast<size_t>(y) * w + x) * 4 + 3;
+            const size_t i10 = (static_cast<size_t>(y) * w + x + right) * 4 + 3;
+            const size_t i01 = (static_cast<size_t>(y + down) * w + x) * 4 + 3;
+            const size_t i11 = (static_cast<size_t>(y + down) * w + x + right) * 4 + 3;
+            const float a00 = rgba[i00] / 255.0f;
+            const float a10 = rgba[i10] / 255.0f;
+            const float a01 = rgba[i01] / 255.0f;
+            const float a11 = rgba[i11] / 255.0f;
+            for (uint32_t sy = 0; sy < 4; ++sy) {
+                const float fy = (sy + 0.5f) / 4.0f;
+                for (uint32_t sx = 0; sx < 4; ++sx) {
+                    const float fx = (sx + 0.5f) / 4.0f;
+                    const float alpha = a00 * (1.0f - fx) * (1.0f - fy) + a10 * fx * (1.0f - fy) +
+                                        a01 * (1.0f - fx) * fy + a11 * fx * fy;
+                    model.sortedAlpha.push_back(alpha);
+                }
+            }
+        }
+    }
+    std::sort(model.sortedAlpha.begin(), model.sortedAlpha.end());
+    return model;
+}
+
+std::vector<uint8_t> downsampleRgba(const std::vector<uint8_t>& source, uint32_t w, uint32_t h, uint32_t dw,
+                                    uint32_t dh) {
+    std::vector<uint8_t> destination(static_cast<size_t>(dw) * dh * 4);
+    for (uint32_t y = 0; y < dh; ++y) {
+        for (uint32_t x = 0; x < dw; ++x) {
+            for (uint32_t channel = 0; channel < 4; ++channel) {
+                uint32_t sum = 0;
+                for (uint32_t dy = 0; dy < 2; ++dy) {
+                    for (uint32_t dx = 0; dx < 2; ++dx) {
+                        const uint32_t sx = std::min(2 * x + dx, w - 1);
+                        const uint32_t sy = std::min(2 * y + dy, h - 1);
+                        sum += source[(static_cast<size_t>(sy) * w + sx) * 4 + channel];
+                    }
+                }
+                destination[(static_cast<size_t>(y) * dw + x) * 4 + channel] = static_cast<uint8_t>((sum + 2) / 4);
+            }
+        }
+    }
+    return destination;
+}
+
+void preserveAlphaCoverage(std::vector<uint8_t>& rgba, uint32_t w, uint32_t h, float desiredCoverage, float threshold) {
+    const AlphaCoverageModel model = makeAlphaCoverageModel(rgba, w, h);
+    float minScale = 0.0f;
+    float maxScale = 4.0f;
+    float scale = 1.0f;
+    float bestScale = 1.0f;
+    float bestError = 1.0e30f;
+    for (int iteration = 0; iteration < 10; ++iteration) {
+        const float currentCoverage = model.coverage(threshold, scale);
+        const float error = std::abs(currentCoverage - desiredCoverage);
+        if (error < bestError) {
+            bestError = error;
+            bestScale = scale;
+        }
+        if (currentCoverage < desiredCoverage)
+            minScale = scale;
+        else if (currentCoverage > desiredCoverage)
+            maxScale = scale;
+        else
+            break;
+        scale = (minScale + maxScale) * 0.5f;
+    }
+    for (size_t i = 3; i < rgba.size(); i += 4) {
+        const float alpha = std::clamp(rgba[i] / 255.0f * bestScale, 0.0f, 1.0f);
+        rgba[i] = static_cast<uint8_t>(std::lround(alpha * 255.0f));
+    }
+}
+
+void fixAlphaBorders(std::vector<uint8_t>& rgba, uint32_t w, uint32_t h) {
+    const size_t pixelCount = static_cast<size_t>(w) * h;
+    if (pixelCount == 0)
+        return;
+    std::vector<uint8_t> filled(pixelCount, 0);
+    std::vector<uint32_t> queue(pixelCount);
+    size_t tail = 0;
+    for (size_t i = 0; i < pixelCount; ++i) {
+        if (rgba[i * 4 + 3] >= 128) {
+            filled[i] = 1;
+            queue[tail++] = static_cast<uint32_t>(i);
+        }
+    }
+    for (size_t head = 0; head < tail; ++head) {
+        const uint32_t current = queue[head];
+        const uint32_t x = current % w;
+        const uint32_t y = current / w;
+        auto propagate = [&](uint32_t neighbor) {
+            if (filled[neighbor])
+                return;
+            filled[neighbor] = 1;
+            for (uint32_t channel = 0; channel < 3; ++channel)
+                rgba[neighbor * 4 + channel] = rgba[current * 4 + channel];
+            queue[tail++] = neighbor;
+        };
+        if (x > 0)
+            propagate(current - 1);
+        if (x + 1 < w)
+            propagate(current + 1);
+        if (y > 0)
+            propagate(current - w);
+        if (y + 1 < h)
+            propagate(current + w);
+    }
+}
+
+std::vector<std::vector<uint8_t>> makeAlphaCoverageMips(const std::vector<uint8_t>& base, uint32_t w, uint32_t h) {
+    constexpr float threshold = 0.5f;
+    auto fixedBase = base;
+    fixAlphaBorders(fixedBase, w, h);
+    const float desiredCoverage = makeAlphaCoverageModel(fixedBase, w, h).coverage(threshold, 1.0f);
+    std::vector<std::vector<uint8_t>> levels;
+    levels.push_back(std::move(fixedBase));
+    uint32_t levelWidth = w;
+    uint32_t levelHeight = h;
+    while (levelWidth > 1 || levelHeight > 1) {
+        const uint32_t nextWidth = std::max(1u, levelWidth >> 1);
+        const uint32_t nextHeight = std::max(1u, levelHeight >> 1);
+        auto next = downsampleRgba(levels.back(), levelWidth, levelHeight, nextWidth, nextHeight);
+        preserveAlphaCoverage(next, nextWidth, nextHeight, desiredCoverage, threshold);
+        levels.push_back(std::move(next));
+        levelWidth = nextWidth;
+        levelHeight = nextHeight;
+    }
+    return levels;
+}
+
+bool isAlphaTestTexture(const entt::registry& reg, entt::entity texture) {
+    for (auto [entity, material] : reg.view<Material>().each()) {
+        (void)entity;
+        if (material.alphaMode == 1 && material.tex == texture)
+            return true;
+    }
+    return false;
+}
+
 } // namespace
 
 void Renderer::releaseUi() {
@@ -128,8 +289,10 @@ int Renderer::geomFor(entt::entity g, const entt::registry& reg) {
             std::fprintf(stderr, "3dsim: geometry entity has no vertices\n");
         return -1;
     }
-    if (m.nrm.empty())
+    if (m.nrm.empty()) {
+        std::fprintf(stderr, "NRMUPLOAD empty nrm for geom entity %u nv=%d\n", (unsigned)entt::to_integral(g), nv);
         m.nrm.assign((size_t)nv * 3, 0.0f);
+    }
     if (m.uv.empty())
         m.uv.assign((size_t)nv * 2, 0.0f);
     for (uint32_t i : m.indices)
@@ -207,12 +370,13 @@ int Renderer::allocInstance(int geom) {
 }
 
 
-void Renderer::addGpuTexture(entt::entity e, const void* data, uint32_t w, uint32_t h, TexelFormat fmt, float lumCap) {
+void Renderer::addGpuTexture(entt::entity e, const void* data, uint32_t w, uint32_t h, TexelFormat fmt, float lumCap,
+                             const std::vector<std::vector<uint8_t>>* cpuMips) {
     const VkFormat vf = fmt == TexelFormat::RGB32F ? VK_FORMAT_R32G32B32A32_SFLOAT : VK_FORMAT_R8G8B8A8_UNORM;
     const size_t bpt = fmt == TexelFormat::RGB32F ? 16 : 4;
     GpuTexture t;
     vkMakeImage2DMips(m_dev, m_pdev, vf, w, h, data, (VkDeviceSize)w * h * bpt, fmt == TexelFormat::RGBA8, t.img, t.mem,
-                      t.view);
+                      t.view, cpuMips);
     t.w = w;
     t.h = h;
     t.lumCap = lumCap;
@@ -284,10 +448,13 @@ entt::entity Renderer::uploadTexture(entt::registry& reg, entt::entity texEnt) {
         linearizeRgba(data);
     if (fmt == TexelFormat::RGB32F)
         repackRgb32f(data);
+    std::vector<std::vector<uint8_t>> cpuMips;
+    if (fmt == TexelFormat::RGBA8 && isAlphaTestTexture(reg, texEnt))
+        cpuMips = makeAlphaCoverageMips(data, w, h);
     const entt::entity ge = reg.create();
     reg.emplace<GPUTexture>(ge, GPUTexture{w, h, fmt});
     reg.emplace<Parent>(ge, texEnt);
-    addGpuTexture(ge, data.data(), w, h, fmt, lumCap);
+    addGpuTexture(ge, data.data(), w, h, fmt, lumCap, cpuMips.empty() ? nullptr : &cpuMips);
     return ge;
 }
 
