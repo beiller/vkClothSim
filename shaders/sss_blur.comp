@@ -20,7 +20,7 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(binding = 0) uniform sampler2D src; // pass 0: the diffuse (mip chain); pass 1: temp (single mip)
 layout(rgba16f, binding = 1) uniform writeonly image2D dst; // pass 0: temp (pass 1: unused, bound to sceneColor)
-layout(binding = 2) uniform sampler2D depthTex; // the R32 depth copy (GL convention -1..1, cleared to 1)
+layout(binding = 2) uniform sampler2D depthTex; // the R32 depth copy (Vulkan 0..1, cleared to 1)
 layout(rgba16f, binding = 3) uniform image2D sceneImg; // pass 1: sceneColor (own pixel: load then store)
 layout(rgba16f, binding = 4) uniform readonly image2D diffImg; // pass 1: the original pre-scatter half (own pixel)
 layout(binding = 5) uniform sampler2D weightTex; // the per-channel ssssWeight (RGB)
@@ -67,9 +67,9 @@ const vec2 k17[9] = vec2[](
     vec2(0.026587, 1.000)
 );
 
-// the engine's GL-convention depth (near = -1, far = 1, cleared to 1) -> linear view distance
+// Vulkan depth (near = 0, far = 1, cleared to 1) -> linear view distance
 float linDist(float z) {
-    return (2.0 * params.zNear * params.zFar) / ((1.0 - z) * params.zFar + (1.0 + z) * params.zNear);
+    return (params.zNear * params.zFar) / (params.zFar - z * (params.zFar - params.zNear));
 }
 
 // the blur strength fade: below 0.5 px it fades out (the curvature LUT takes over); above

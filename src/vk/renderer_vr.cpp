@@ -74,7 +74,6 @@ void Renderer::drawVr(VkCommandBuffer cmd, VkApp& app, uint32_t fb, entt::regist
     const VkExtent2D ext = app.extent();
     ensureSceneSamplers(app);
     renderShadowCubes(cmd, reg);
-    renderSunCascades(cmd, reg);
     ensureNoClearFbs(app);
     for (auto e : reg.view<UICanvas>())
         uiRender(e, cmd);
@@ -93,6 +92,7 @@ void Renderer::drawVr(VkCommandBuffer cmd, VkApp& app, uint32_t fb, entt::regist
         cv.zNear = 0.1f;
         cv.zFar = 300.0f;
         writeViewUbo(cv, envIntensity(reg), rend, rs.sssCurvScale);
+        renderSunCascades(cmd, reg, cv);
         renderSceneBuffers(cmd, app, rs.bgColor, cv);
         hdrBarrier(cmd, app);
         if (app.hdrView() != m_tmSrcView || m_fogImgView != m_tmFogView)

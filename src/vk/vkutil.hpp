@@ -79,8 +79,8 @@ inline void vkSubmitAndWait(VkDevice dev, VkPhysicalDevice pdev, const std::func
 
 inline void vkImgBarrier(VkCommandBuffer cmd, VkImage img, VkImageAspectFlagBits aspect, VkImageLayout oldL,
                         VkImageLayout newL, VkAccessFlags srcAcc, VkAccessFlags dstAcc, uint32_t mips,
-                        VkPipelineStageFlagBits srcStage = VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
-                        VkPipelineStageFlagBits dstStage = VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
+                        VkPipelineStageFlags srcStage = VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
+                        VkPipelineStageFlags dstStage = VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
                         uint32_t baseLevel = 0, uint32_t layers = 1) {
     VkImageMemoryBarrier b{};
     b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
@@ -611,7 +611,7 @@ inline void vkMakeDepthCubeImage(VkDevice dev, VkPhysicalDevice pdev, uint32_t s
 }
 
 inline void vkMakeCubeArrayImage(VkDevice dev, VkPhysicalDevice pdev, uint32_t size, uint32_t arrayLayers, VkFormat fmt,
-                                 VkImage& img, VkDeviceMemory& mem) {
+                                 VkImage& img, VkDeviceMemory& mem, bool cubeCompatible = true) {
     VkImageCreateInfo ici{};
     ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     ici.imageType = VK_IMAGE_TYPE_2D;
@@ -623,7 +623,7 @@ inline void vkMakeCubeArrayImage(VkDevice dev, VkPhysicalDevice pdev, uint32_t s
     ici.tiling = VK_IMAGE_TILING_OPTIMAL;
     ici.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                 VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    ici.flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+    ici.flags = cubeCompatible ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
     ici.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VK(vkCreateImage(dev, &ici, nullptr, &img));
     VkMemoryRequirements mr;

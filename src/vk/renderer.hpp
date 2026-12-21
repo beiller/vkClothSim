@@ -267,7 +267,7 @@ private:
     void initShadow(VkApp& app);
     void renderShadowCubes(VkCommandBuffer cmd, const entt::registry& reg);
     void initSunShadow();
-    void renderSunCascades(VkCommandBuffer cmd, const entt::registry& reg);
+    void renderSunCascades(VkCommandBuffer cmd, const entt::registry& reg, const CameraView& camera);
     void makeComputePass(const void* spv, uint32_t len, const std::vector<VkDescriptorSetLayoutBinding>& binds,
                          uint32_t pcSize, EnvPass& out, uint32_t maxSets = 1);
     void writeEnvSet(VkDescriptorSet set);

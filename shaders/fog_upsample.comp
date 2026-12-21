@@ -7,7 +7,7 @@
 // plane at farP.
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-layout(binding = 2) uniform sampler2D depthTex; // the R32 depth copy (GL convention -1..1, cleared to 1)
+layout(binding = 2) uniform sampler2D depthTex; // the R32 depth copy (Vulkan 0..1, cleared to 1)
 layout(binding = 3) uniform UBO {
     mat4 viewProj;
     mat4 view;
@@ -38,7 +38,7 @@ layout(push_constant, std430) uniform FogParams {
 } fog;
 
 float linDist(float z) {
-    return (2.0 * ubo.zNear * ubo.zFar) / ((1.0 - z) * ubo.zFar + (1.0 + z) * ubo.zNear);
+    return (ubo.zNear * ubo.zFar) / (ubo.zFar - z * (ubo.zFar - ubo.zNear));
 }
 
 // view distance -> the volume's normalized Z. Slices are logarithmic (fog_inject), so this is its inverse:

@@ -14,7 +14,7 @@
 // lights have no range cutoff in this engine, hence the minContrib early-out instead of a loop over all 8.
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
-layout(binding = 2) uniform sampler2D depthTex; // the R32 depth copy (GL convention -1..1, cleared to 1)
+layout(binding = 2) uniform sampler2D depthTex; // the R32 depth copy (Vulkan 0..1, cleared to 1)
 layout(binding = 3) uniform UBO {
     mat4 viewProj;
     mat4 view;
@@ -73,7 +73,7 @@ layout(push_constant, std430) uniform FogParams {
 const float PI = 3.14159265;
 
 float linDist(float z) {
-    return (2.0 * ubo.zNear * ubo.zFar) / ((1.0 - z) * ubo.zFar + (1.0 + z) * ubo.zNear);
+    return (ubo.zNear * ubo.zFar) / (ubo.zFar - z * (ubo.zFar - ubo.zNear));
 }
 
 // slice index -> view distance (logarithmic, so every slice covers a similar depth *ratio*)
@@ -117,9 +117,13 @@ float hg(float c, float g) {
 // cascade texels (a volume cannot self-occlude the way a shaded surface does, but the ground plane still must
 // not shadow itself). Two-pass PCSS like the surface pass rather than one tap: a single tap staircases every
 // wedge edge into hard polygons that read as panels of phantom light next to geometry.
-float sunCascadeVis(int c, vec3 P, vec2 jit) {
+float sunCascadeVis(int c, vec3 P, vec2 jit, out float valid) {
+    valid = 0.0;
     vec4 cp = sunU.sunViewProj[c] * vec4(P, 1.0);
-    vec2 uv = cp.xy / max(abs(cp.w), 1e-4) * 0.5 + 0.5;
+    vec3 ndc = cp.xyz / max(abs(cp.w), 1e-4);
+    vec2 uv = ndc.xy * 0.5 + 0.5;
+    if (ndc.z < 0.0 || ndc.z > 1.0)
+        return 1.0;
     // How far outside the slab this sample projects, in texels. A surface is either inside a cascade or not, but
     // a volume column reaches past the last one (the slabs stop at shadowRange), and both obvious answers there
     // are wrong: returning "lit" draws a straight edge where the fog suddenly brightens, and clamping to the
@@ -129,6 +133,7 @@ float sunCascadeVis(int c, vec3 P, vec2 jit) {
     float outF = clamp(max(outside.x, outside.y) / 8.0, 0.0, 1.0);
     if (outF >= 1.0)
         return 1.0;
+    valid = 1.0;
     vec3 L = normalize(-sunU.sunDir);
     float refD = -dot(P, L);
     float texel = max(sunU.sunTexelWorld[c], 1e-4);
@@ -172,20 +177,27 @@ float sunCascadeVis(int c, vec3 P, vec2 jit) {
 // resolution and bias change between cascades lands on a hard straight-edged boundary, and a volume integrates
 // the whole depth range, so those seams are far more visible here than on a surface.
 float sunVis(vec3 P, float vz, vec2 jit) {
+    if (vz > sunU.sunSplitFar[3])
+        return 1.0;
     int c = 3;
     for (int i = 0; i < 4; ++i)
         if (vz <= sunU.sunSplitFar[i]) {
             c = i;
             break;
         }
-    float s = sunCascadeVis(c, P, jit);
+    float valid = 0.0;
+    float s = sunCascadeVis(c, P, jit, valid);
     float blend = sunU.sunParams2.y;
     if (c < 3 && blend > 0.0) {
-        float f0 = c == 0 ? 0.0 : sunU.sunSplitFar[c - 1];
+        float f0 = c == 0 ? max(ubo.zNear, 0.05) : sunU.sunSplitFar[c - 1];
         float band = max((sunU.sunSplitFar[c] - f0) * blend, 1e-4);
         float t = clamp((vz - (sunU.sunSplitFar[c] - band)) / band, 0.0, 1.0);
-        if (t > 0.0)
-            s = mix(s, sunCascadeVis(c + 1, P, jit), t);
+        if (t > 0.0) {
+            float nextValid = 0.0;
+            float next = sunCascadeVis(c + 1, P, jit, nextValid);
+            float weight = valid < 0.5 ? nextValid : t * nextValid;
+            s = mix(s, next, weight);
+        }
     }
     return s;
 }

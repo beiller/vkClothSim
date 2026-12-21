@@ -138,6 +138,9 @@ target_include_directories(imgui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
 target_link_libraries(imgui PRIVATE glfw Vulkan::Vulkan)
 target_compile_features(imgui PRIVATE cxx_std_23)
 
+# Vulkan NDC depth is zero-to-one; keep every project target on the same GLM convention.
+add_compile_definitions(GLM_FORCE_DEPTH_ZERO_TO_ONE)
+
 # subsystem libraries
 add_library(3dsim_core STATIC
     src/core/components.cpp

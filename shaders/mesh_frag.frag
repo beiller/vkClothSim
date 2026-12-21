@@ -154,13 +154,26 @@ vec2 shadowRot(vec2 p) {
     return vec2(cos(a), sin(a));
 }
 
-float sunCascadeShadow(int c, vec3 P, vec3 Ngeo, vec3 L) {
+bool sunUvInside(vec2 uv) {
+    return all(greaterThanEqual(uv, vec2(0.0))) && all(lessThanEqual(uv, vec2(1.0)));
+}
+
+float sunMapDepth(vec2 uv, int c, float outside) {
+    if (!sunUvInside(uv))
+        return outside;
+    return texture(sunShadow, vec3(uv, float(c))).r;
+}
+
+float sunCascadeShadow(int c, vec3 P, vec3 Ngeo, vec3 L, out float valid) {
+    valid = 0.0;
     float texel = sunU.sunTexelWorld[c];  // world meters per texel in this cascade
     float stex = 1.0 / sunU.sunParams2.x; // one texel in uv
     vec4 cp = sunU.sunViewProj[c] * vec4(P, 1.0);
-    vec2 uv = cp.xy / max(abs(cp.w), 1e-4) * 0.5 + 0.5;
-    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0)
-        return 1.0; // outside this cascade's slab: nothing was rendered for it
+    vec3 ndc = cp.xyz / max(abs(cp.w), 1e-4);
+    vec2 uv = ndc.xy * 0.5 + 0.5;
+    if (ndc.z < 0.0 || ndc.z > 1.0 || !sunUvInside(uv))
+        return 1.0;
+    valid = 1.0;
     // the normal offset moves the receiver's own reference depth toward the light: applied here and
     // not to the caster, so a surface can never occlude itself, and only blockers deeper than the
     // offset still cast
@@ -175,7 +188,7 @@ float sunCascadeShadow(int c, vec3 P, vec3 Ngeo, vec3 L) {
     int n = 0;
     for (int y = -1; y <= 1; ++y)
         for (int x = -1; x <= 1; ++x) {
-            float d = texture(sunShadow, vec3(uv + rb * vec2(float(x), float(y)) * sunU.sunParams.z * stex, float(c))).r;
+            float d = sunMapDepth(uv + rb * vec2(float(x), float(y)) * sunU.sunParams.z * stex, c, refD);
             if (d < refD) {
                 sumD += d;
                 ++n;
@@ -189,36 +202,42 @@ float sunCascadeShadow(int c, vec3 P, vec3 Ngeo, vec3 L) {
                          sunU.sunParams.w);
     float sum = 0.0;
     for (int i = 0; i < 16; ++i)
-        sum += step(refD - bias, texture(sunShadow, vec3(uv + rb * POISSON[i] * penTex * stex, float(c))).r);
+        sum += step(refD - bias, sunMapDepth(uv + rb * POISSON[i] * penTex * stex, c, 1e20));
     return sum / 16.0;
 }
 
 float sunShadowFactor(vec3 P, vec3 Ngeo, vec3 L) {
     float vz = -(ubo.view * vec4(P, 1.0)).z;
+    if (vz > sunU.sunSplitFar[3])
+        return 1.0;
     int c = 3;
     for (int i = 0; i < 4; ++i)
         if (vz <= sunU.sunSplitFar[i]) {
             c = i;
             break;
         }
-    float s = sunCascadeShadow(c, P, Ngeo, L);
+    float valid = 0.0;
+    float s = sunCascadeShadow(c, P, Ngeo, L, valid);
     // cross-fade into the next cascade before its near edge: without this the resolution change
     // shows as a hard arc across the ground
     float blend = sunU.sunParams2.y;
     if (c < 3 && blend > 0.0) {
-        float f0 = c == 0 ? 0.0 : sunU.sunSplitFar[c - 1];
+        float f0 = c == 0 ? max(ubo.zNear, 0.05) : sunU.sunSplitFar[c - 1];
         float band = max((sunU.sunSplitFar[c] - f0) * blend, 1e-4);
         float t = clamp((vz - (sunU.sunSplitFar[c] - band)) / band, 0.0, 1.0);
-        if (t > 0.0)
-            s = mix(s, sunCascadeShadow(c + 1, P, Ngeo, L), t);
+        if (t > 0.0) {
+            float nextValid = 0.0;
+            float next = sunCascadeShadow(c + 1, P, Ngeo, L, nextValid);
+            float weight = valid < 0.5 ? nextValid : t * nextValid;
+            s = mix(s, next, weight);
+        }
     }
     return s;
 }
 
-// the depth copy uses the engine's GL-convention depth (the perspective matrix maps
-// [zNear, zFar] -> [-1, 1]); invert to a view distance (positive in front)
+// Vulkan depth is zero-to-one (near = 0, far = 1); invert to a positive view distance.
 float depthToDist(float db) {
-    return (2.0 * ubo.zNear * ubo.zFar) / ((1.0 - db) * ubo.zFar + (1.0 + db) * ubo.zNear);
+    return (ubo.zNear * ubo.zFar) / (ubo.zFar - db * (ubo.zFar - ubo.zNear));
 }
 
 // View-space point -> sceneColor/sceneDepth uv. Same convention as the refraction projection: frustum.xy

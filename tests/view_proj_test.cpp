@@ -18,23 +18,35 @@ int main() {
     for (int r = 0; r < 4; ++r)
         std::printf("view row%d: %.5f %.5f %.5f %.5f\n", r, view[0][r], view[1][r], view[2][r], view[3][r]);
 
-    const char* names[4] = {"center", "left-end", "right-end", "camera-pos"};
-    const V3 pts[4] = {{1.25f, 0.5f, 0.0f}, {0.0f, 0.5f, 0.0f}, {2.5f, 0.5f, 0.0f}, {1.25f, 0.5f, 3.0f}};
+    const char* names[3] = {"center", "left-end", "right-end"};
+    const V3 pts[3] = {{1.25f, 0.5f, 0.0f}, {0.0f, 0.5f, 0.0f}, {2.5f, 0.5f, 0.0f}};
     int fails = 0;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < 3; ++i) {
         const V4 clip = M * V4(pts[i], 1.0f);
         const float nx = clip.x / clip.w, ny = clip.y / clip.w;
         std::printf("%-10s -> ndc (%.3f, %.3f)\n", names[i], nx, ny);
     }
-    // center must be at (0,0); camera-pos must be at z=0 (behind/at camera)
+    // center must be at (0,0)
     const V4 c = M * V4(pts[0], 1.0f);
     if (std::fabs(c.x / c.w) > 1e-3f || std::fabs(c.y / c.w) > 1e-3f) {
         std::printf("FAIL: chain center not at ndc (0,0)\n");
         fails = 1;
     }
-    const V4 cp = M * V4(pts[3], 1.0f);
-    if (cp.z / cp.w > 1e-3f) {
-        std::printf("FAIL: camera pos not at/behind camera (ndc z should be <=0, got %.3f)\n", cp.z / cp.w);
+    const auto projectedZ = [&](float distance) {
+        const V4 clip = M * V4(camPos + V3(0.0f, 0.0f, -distance), 1.0f);
+        return clip.z / clip.w;
+    };
+    const float nearZ = projectedZ(0.1f), farZ = projectedZ(300.0f);
+    if (std::fabs(nearZ) > 1e-3f || std::fabs(farZ - 1.0f) > 1e-3f) {
+        std::printf("FAIL: Vulkan depth endpoints are near=%.5f far=%.5f, expected 0 and 1\n", nearZ, farZ);
+        fails = 1;
+    }
+    const Mat4 ortho = glm::ortho(-1.0f, 1.0f, -1.0f, 1.0f, 0.5f, 10.0f);
+    const float orthoNear = (ortho * V4(0.0f, 0.0f, -0.5f, 1.0f)).z;
+    const float orthoFar = (ortho * V4(0.0f, 0.0f, -10.0f, 1.0f)).z;
+    if (std::fabs(orthoNear) > 1e-3f || std::fabs(orthoFar - 1.0f) > 1e-3f) {
+        std::printf("FAIL: orthographic Vulkan depth endpoints are near=%.5f far=%.5f, expected 0 and 1\n", orthoNear,
+                    orthoFar);
         fails = 1;
     }
     // rotated camera (90deg X): camera pos must map to origin in camera space, and the

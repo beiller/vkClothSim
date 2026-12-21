@@ -700,7 +700,7 @@ void Renderer::draw(VkCommandBuffer cmd, VkApp& app, uint32_t fb, entt::registry
     recMs(prof.recUi);
     app.stamp(cmd, VkApp::kStampUi);
     renderShadowCubes(cmd, reg);
-    renderSunCascades(cmd, reg);
+    renderSunCascades(cmd, reg, m_camView);
     recMs(prof.recShadow);
     app.stamp(cmd, VkApp::kStampShadow);
     renderSceneBuffers(cmd, app, rs.bgColor, m_camView);
@@ -826,6 +826,24 @@ void Renderer::shutdown() {
         vkDestroyImageView(m_dev, face, nullptr);
     for (int s = 0; s < kRing; ++s)
         vkFreeBuffer(m_dev, m_lightsUbuf[s], m_lightsMem[s]);
+    for (uint32_t c = 0; c < kSunCascades; ++c) {
+        vkFree(m_dev, &m_sunFb[c], vkDestroyFramebuffer);
+        vkFree(m_dev, &m_sunLayer[c], vkDestroyImageView);
+        vkFree(m_dev, &m_sunDepthLayer[c], vkDestroyImageView);
+    }
+    vkFree(m_dev, &m_sunSampleView, vkDestroyImageView);
+    if (m_sunShadow) {
+        vkDestroyImage(m_dev, m_sunShadow, nullptr);
+        vkFreeMemory(m_dev, m_sunShadowMem, nullptr);
+    }
+    if (m_sunDepth) {
+        vkDestroyImage(m_dev, m_sunDepth, nullptr);
+        vkFreeMemory(m_dev, m_sunDepthMem, nullptr);
+    }
+    for (int s = 0; s < kRing; ++s)
+        vkFreeBuffer(m_dev, m_sunUbuf[s], m_sunMem[s]);
+    vkFree(m_dev, &m_sunPipe, vkDestroyPipeline);
+    vkFree(m_dev, &m_sunShadowSampler, vkDestroySampler);
     vkFree(m_dev, &m_shadowPipe, vkDestroyPipeline);
     vkFree(m_dev, &m_shadowPl, vkDestroyPipelineLayout);
     vkFree(m_dev, &m_shadowRp, vkDestroyRenderPass);
