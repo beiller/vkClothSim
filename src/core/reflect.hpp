@@ -160,10 +160,12 @@ static const FieldDesc kSky[] = {
     /// night star brightness; ramps in as the sun drops below the horizon
     {"starMul", OFF(Sky, starMul), FieldKind::SliderF, 0.0f, 4.0f},
 };
-/// PointLight | point light: color (vec3), intensity, radius (falloff), on 0/1, shadow tuning fields
+/// PointLight | point light: color (vec3), intensity, radius (falloff), on 0/1, castShadow, shadow tuning fields
 static const FieldDesc kPointLight[] = {
     /// 0/1 switch
     {"on", OFF(PointLight, on), FieldKind::SliderF, 0.0f, 1.0f},
+    /// render this light's shadow cube; lighting and emissive effects remain enabled when false
+    {"castShadow", OFF(PointLight, castShadow), FieldKind::Checkbox},
     /// RGB tint of the light
     {"color", OFF(PointLight, color), FieldKind::Color},
     /// radiometric power (higher = brighter)

@@ -496,7 +496,7 @@ later windows. ImGui keeps style and fonts per canvas context, so already-drawn 
 
 ### `engine.performance_metrics() -> string`
 
-the engine's per-frame performance summary (fps + per-phase ms averages), refreshed by the engine every frame; poll it from _animate to display in a UI text widget.
+fps, additive CPU phase ms averages with last/max frame times and draw counts, refreshed by the engine every frame; gpu is separate and requires VKSIM_PROFILE=1. Poll from _animate for a UI text widget.
 
 ### `engine.viewport() -> {w,h}`
 
@@ -831,11 +831,12 @@ sky background on the Environment entity: mode (0 off = today's clear colour, 1 
 
 ### PointLight
 
-point light: color (vec3), intensity, radius (falloff), on 0/1, shadow tuning fields
+point light: color (vec3), intensity, radius (falloff), on 0/1, castShadow, shadow tuning fields
 
 | field | type | range | description |
 |---|---|---|---|
 | on | number | [0.0, 1.0] | 0/1 switch |
+| castShadow | bool |  | render this light's shadow cube; lighting and emissive effects remain enabled when false |
 | color | vec3 |  | RGB tint of the light |
 | intensity | number | [0.0, 1000.0] | radiometric power (higher = brighter) |
 | radius | number | [0.0, 2.0] | sphere-light physical radius (meters): sets specular/penumbra softness; falloff is inverse-square |

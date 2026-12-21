@@ -4,6 +4,7 @@
 #include "assets.hpp"
 #include "scene.hpp"
 #include "app/engine.hpp"
+#include "util.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -15,6 +16,20 @@
 #include <vector>
 
 namespace {
+
+struct ScriptTimeScope {
+    ScriptMs& ms;
+    float ScriptMs::* field;
+    std::chrono::steady_clock::time_point start;
+    ScriptTimeScope(ScriptMs& ms, float ScriptMs::* field) : ms(ms), field(field) {
+        if (ms.enabled)
+            start = std::chrono::steady_clock::now();
+    }
+    ~ScriptTimeScope() {
+        if (ms.enabled)
+            ms.*field += msBetween(start, std::chrono::steady_clock::now());
+    }
+};
 
 int scenePanic(lua_State* L) {
     luaL_traceback(L, L, lua_tostring(L, -1), 1);
@@ -329,6 +344,7 @@ bool SceneScript::callTrigger(int fnRef, int instRef, entt::entity other) {
 void SceneScript::triggerEvents(const std::vector<TriggerEvent>& evs) {
     if (!L)
         return;
+    ScriptTimeScope timer(w().scriptMs, &ScriptMs::trigger);
     struct Call {
         entt::entity e;
         int fn;
@@ -433,6 +449,7 @@ void SceneScript::callUrl(const std::string& url, entt::entity arg) {
     if (url == "demo-window") { w().showDemo = true; return; }
     if (!L)
         return;
+    ScriptTimeScope timer(w().scriptMs, &ScriptMs::ui);
     // A target may carry one literal argument: "game.LuaScript.use_slot(3)". UI grids build these URLs in a loop,
     // so without this a row of N cells needs N wrapper functions whose only job is to say which cell was pressed.
     // Digits are a number, anything else the bare word as a string ("use_kind(stamina)" -> "stamina").
@@ -587,6 +604,7 @@ int SceneScript::activateOne(entt::entity e) {
 void SceneScript::activateScripts() {
     if (!L)
         return;
+    ScriptTimeScope timer(w().scriptMs, &ScriptMs::ready);
     for (;;) {
         std::vector<entt::entity> pending;
         for (auto [e, ls] : w().reg.view<LuaScript>().each())
@@ -747,6 +765,7 @@ void SceneScript::stepHook(float dt, int LuaScript::* hook) {
 void SceneScript::animateAll(float dt) {
     if (!L)
         return;
+    ScriptTimeScope timer(w().scriptMs, &ScriptMs::animate);
     m_time += dt;
     syncVars(w().reg, true);
     stepHook(dt, &LuaScript::animate);
@@ -756,6 +775,7 @@ void SceneScript::animateAll(float dt) {
 void SceneScript::physicsAll(float dt) {
     if (!L)
         return;
+    ScriptTimeScope timer(w().scriptMs, &ScriptMs::physics);
     syncVars(w().reg, true);
     stepHook(dt, &LuaScript::physics);
     syncVars(w().reg, false);

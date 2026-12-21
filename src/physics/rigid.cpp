@@ -601,7 +601,8 @@ void RigidScene::releaseJoint(int idx) {
     m_joints[idx].alive = false;
 }
 
-uint64_t RigidScene::shapeFingerprint(const entt::registry& reg, const std::vector<entt::entity>& cols) {
+uint64_t RigidScene::shapeFingerprint(const entt::registry& reg, const std::vector<entt::entity>& cols,
+                                      const Transform* body) {
     uint64_t h = 14695981039346656037ull;
     const auto mix = [&h](const void* p, size_t n) {
         const auto* b = (const uint8_t*)p;
@@ -640,6 +641,9 @@ uint64_t RigidScene::shapeFingerprint(const entt::registry& reg, const std::vect
         }
         const Transform t = reg.try_get<Transform>(c) ? reg.get<Transform>(c) : Transform{};
         mix(&t, sizeof(Transform));
+    }
+    if (body) {
+        mix(&body->scale, sizeof(body->scale));
     }
     return h;
 }
@@ -750,7 +754,7 @@ void RigidScene::project(const entt::registry& reg) {
         const auto* t = reg.try_get<Transform>(e);
         if (!t)
             continue;
-        const uint64_t sh = shapeFingerprint(reg, rb.colliders);
+        const uint64_t sh = shapeFingerprint(reg, rb.colliders, t);
         const auto a = m_applied.find(e);
         const bool structural = a == m_applied.end() || a->second.kinematic || a->second.body.colliders != rb.colliders ||
                                a->second.shapeHash != sh;
@@ -791,7 +795,7 @@ void RigidScene::project(const entt::registry& reg) {
         const auto a = m_applied.find(e);
         if (a != m_applied.end() && !a->second.kinematic)
             continue;
-        const uint64_t sh = shapeFingerprint(reg, kb.colliders);
+        const uint64_t sh = shapeFingerprint(reg, kb.colliders, t);
         const int l = clampLayer(kb.layer);
         const bool structural = a == m_applied.end() || a->second.body.colliders != kb.colliders ||
                                 a->second.shapeHash != sh;

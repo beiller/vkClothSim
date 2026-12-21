@@ -47,10 +47,13 @@ template <typename Cull> void Renderer::drawShadowCasters(VkCommandBuffer cmd, c
         InstancedMesh& im = m_insts[(size_t)inst];
         if (im.alphaMode == 2 || im.refraction > 0.0f)
             continue;
-        // A multi-instance bucket spans its whole scatter, so one sphere says nothing about it: draw always.
-        if (im.instCount == 1 && !cull(im))
+        if (im.chunks.empty()) {
+            if (im.instCount == 1 && !cull(im.wpos, im.boundR))
+                continue;
+            drawInstance(cmd, m_shadowPl, m_geoms[(size_t)im.geom], im.set[m_slot], im.instCount);
             continue;
-        drawInstance(cmd, m_shadowPl, m_geoms[(size_t)im.geom], im.set[m_slot], im.instCount);
+        }
+        drawVisibleInstances(cmd, m_shadowPl, im, im.set[m_slot], cull);
     }
 }
 
@@ -126,15 +129,20 @@ void Renderer::renderShadowCubes(VkCommandBuffer cmd, const entt::registry& reg)
     struct SL {
         V3 pos;
         float nearP, farP, normalBias;
+        bool castShadow;
     };
     SL sl[kMaxLights];
-    int n = 0;
+    int n = 0, shadowCount = 0;
     reg.view<WorldTransform, PointLight>().each([&](auto, const WorldTransform& wt, const PointLight& p) {
-        if (n < kMaxLights && p.on >= 0.5f)
-            sl[n++] = {wt.pos, std::max(p.shadowNear, 0.001f),
-                       std::max(p.shadowFar, std::max(p.shadowNear, 0.001f) + 0.01f), p.shadowNormalBias};
+        if (n >= kMaxLights || p.on < 0.5f || p.intensity <= 0.0f)
+            return;
+        sl[n] = {wt.pos, std::max(p.shadowNear, 0.001f),
+                 std::max(p.shadowFar, std::max(p.shadowNear, 0.001f) + 0.01f), p.shadowNormalBias, p.castShadow};
+        if (p.castShadow)
+            ++shadowCount;
+        ++n;
     });
-    if (n == 0)
+    if (shadowCount == 0)
         return;
     struct Pc {
         float viewProj[16];
@@ -145,6 +153,8 @@ void Renderer::renderShadowCubes(VkCommandBuffer cmd, const entt::registry& reg)
 
     for (int i = 0; i < n; ++i) {
         const SL& L = sl[i];
+        if (!L.castShadow)
+            continue;
         const std::array<Mat4, 6> faceVp = cubeViewProj(L.pos, L.nearP, L.farP);
         const float farD = L.farP + 1.0f;
 
@@ -174,8 +184,8 @@ void Renderer::renderShadowCubes(VkCommandBuffer cmd, const entt::registry& reg)
             vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_shadowPipe);
             vkCmdPushConstants(cmd, m_shadowPl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                                sizeof(Pc), &pc);
-            drawShadowCasters(cmd, reg, [&](const InstancedMesh& im) {
-                return faceSeesSphere(im.wpos, im.boundR, L.pos, L.farP, kCubeFaces[f]);
+            drawShadowCasters(cmd, reg, [&](const V3& center, float radius) {
+                return faceSeesSphere(center, radius, L.pos, L.farP, kCubeFaces[f]);
             });
             vkCmdEndRenderPass(cmd);
         }
@@ -316,8 +326,8 @@ void Renderer::renderSunCascades(VkCommandBuffer cmd, const entt::registry& reg)
         vkCmdPushConstants(cmd, m_shadowPl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Pc),
                            &pc);
         const float farD = caster + 2.0f * r + 1.0f;
-        drawShadowCasters(cmd, reg, [&](const InstancedMesh& im) {
-            return cascadeSeesSphere(im.wpos, im.boundR, eye, sx, sy, L, r, farD);
+        drawShadowCasters(cmd, reg, [&](const V3& center, float radius) {
+            return cascadeSeesSphere(center, radius, eye, sx, sy, L, r, farD);
         });
         vkCmdEndRenderPass(cmd);
     }

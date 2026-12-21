@@ -205,6 +205,7 @@ struct PointLight {
     float intensity = 25.0f;
     float radius = 0.25f;
     float on = 1.0f;
+    bool castShadow = true;
     float shadowNear = 0.01f;
     float shadowFar = 30.0f;
     float shadowNormalBias = 0.05f;
@@ -331,6 +332,7 @@ struct Renderable {
 // instance has no entity of its own, so nothing here collides, animates or runs a script.
 struct Instances {
     std::vector<float> poses;
+    uint64_t revision = 1; // Internal renderer dirty version; deliberately not reflected into Lua.
 };
 
 struct Geometry {

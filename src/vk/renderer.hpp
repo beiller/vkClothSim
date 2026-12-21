@@ -115,6 +115,7 @@ private:
         VkDeviceMemory ibmem = VK_NULL_HANDLE;
         uint32_t idxCount = 0;
         uint32_t vtxCount = 0;
+        bool animated = false;
         float boundRadius = 0.0f; // furthest vertex from the mesh origin: shadow culling's caster sphere
     };
 
@@ -132,6 +133,13 @@ private:
     // in flight (per-frame updates touch only the current slot, whose fence was waited on at frame start).
     static constexpr int kRing = 3;
 
+    struct InstanceChunk {
+        uint32_t first = 0;
+        uint32_t count = 0;
+        V3 center{};
+        float radius = 0.0f;
+    };
+
     struct InstancedMesh {
         int geom = -1;
         bool dead = false;
@@ -145,16 +153,21 @@ private:
         uint32_t instCap = 1;                  // mat4 slots allocated in instBuf
         uint32_t poseVer = 0;                  // bumped whenever the CPU-side poses or the group transform change
         int32_t slotVer[kRing] = {-1, -1, -1}; // poseVer each ring slot's instBuf was last written with
-        std::vector<float> lastPoses;          // the poses uploaded as of poseVer, for change detection
+        uint64_t lastRevision = 0;
         Mat4 lastGroup{1.0f};                  // the group world transform those poses were composed against
         bool staged = false;                   // stage holds a first upload yet
+        bool usesInstancePoses = false;
+        bool uniformScale = false;
         std::vector<Mat4> stage;               // scratch: world-composed matrices, one per instance
+        std::vector<InstanceChunk> chunks;
+        std::vector<uint32_t> order;
         VkDescriptorSet set[kRing] = {};
         VkDescriptorSet setTrans[kRing] = {};
         int tex[5] = {-2, -2, -2, -2, -2};
         int alphaMode = 0;
         float refraction = 0.0f;
         bool visible = true;
+        bool noCull = false;
         V3 wpos{};
         float boundR = 0.0f; // caster sphere radius in world units; only valid for single-instance items
     };
@@ -168,22 +181,61 @@ private:
     };
 
     void drawInstance(VkCommandBuffer cmd, VkPipelineLayout pl, const GpuMesh& g, VkDescriptorSet set,
-                      uint32_t nInstances);
-    // Shadow passes share one caster loop; the predicate decides whether a single-instance mesh is in view.
+                      uint32_t nInstances, uint32_t firstInstance = 0, bool bindResources = true);
+    template <typename Cull>
+    void drawVisibleInstances(VkCommandBuffer cmd, VkPipelineLayout pl, InstancedMesh& im, VkDescriptorSet set,
+                              Cull&& cull) {
+        const GpuMesh& g = m_geoms[(size_t)im.geom];
+        if (im.noCull || im.chunks.empty()) {
+            drawInstance(cmd, pl, g, set, im.instCount);
+            return;
+        }
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, 1, &set, 0, nullptr);
+        vkCmdBindIndexBuffer(cmd, g.ibuf, 0, VK_INDEX_TYPE_UINT32);
+        uint32_t first = 0, count = 0;
+        auto flush = [&]() {
+            if (count == 0)
+                return;
+            drawInstance(cmd, pl, g, set, count, first, false);
+            count = 0;
+        };
+        // Chunks are contiguous; coalesce adjacent visible ranges so finer culling does not inflate draw count.
+        for (const InstanceChunk& chunk : im.chunks) {
+            const bool visible = cull(chunk.center, chunk.radius);
+            if (visible && (count == 0 || chunk.first == first + count)) {
+                if (count == 0)
+                    first = chunk.first;
+                count += chunk.count;
+            } else {
+                flush();
+                if (visible) {
+                    first = chunk.first;
+                    count = chunk.count;
+                }
+            }
+        }
+        flush();
+    }
+    // Shadow passes share one caster loop; the predicate decides whether a bounds sphere is in view.
     template <typename Cull> void drawShadowCasters(VkCommandBuffer cmd, const entt::registry& reg, Cull&& cull);
     int allocInstance(int geom);
     // Compose this draw item's instance matrices (group world transform x each Instances pose; one identity-ish
     // matrix when the entity has no Instances) and upload them to the current ring slot. Cheap when nothing changed:
-    // the poses are compared against what is already uploaded, and each ring slot remembers its own version.
+    // the internal pose revision and group transform are compared, and each ring slot remembers its own version.
+    static void rebuildInstanceChunks(InstancedMesh& im, float meshRadius);
+    void uploadInstanceMatrices(InstancedMesh& im);
     void writeInstances(int inst, const Mat4& groupWorld, const Instances* insts);
     void queueFreeInst(int inst);
     int geomFor(entt::entity g, const entt::registry& reg);
     void onRenderableDestroyed(entt::registry&, entt::entity e);
+    void invalidateInstances(entt::registry&, entt::entity e);
     void onTextureDestroyed(entt::registry&, entt::entity e);
     void onGpuTextureDestroyed(entt::registry&, entt::entity e);
     void onGeometryDestroyed(entt::registry&, entt::entity e);
     void rebuildTonemapSet(VkApp& app);
     void releaseEnv();
+    void updateFrustum(const CameraView& cv);
+    bool sphereInFrustum(const V3& center, float radius) const;
     void writeViewUbo(const CameraView& cv, float envIntensity, VkExtent2D ext, float sssCurvScale);
     void writeLights(const entt::registry& reg);
     void prepBuffers(entt::registry& reg);
@@ -307,6 +359,8 @@ private:
     bool m_skyProcedural = false;
 
     CameraView m_camView{};
+    V3 m_frustumNormal[6]{};
+    float m_frustumDistance[6]{};
     float m_exposure = 1.0f;
     float m_interpAlpha = 1.0f; // soft-body prev→curr mix (1 = latest tick state)
     int m_slot = 0;             // current async ring slot (setSlot from GraphicsServer::beginFrame)

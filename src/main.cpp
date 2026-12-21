@@ -19,11 +19,53 @@
 #include <imgui.h>
 #include <thread>
 
-struct PhaseWatch {
-    float poll = 0.0f, wait = 0.0f, cpu = 0.0f, stall = 0.0f, jolt = 0.0f, skel = 0.0f, sim = 0.0f, rend = 0.0f,
-          present = 0.0f, sleep = 0.0f;
-    void reset() { poll = wait = cpu = stall = jolt = skel = sim = rend = present = sleep = 0.0f; }
+struct PendingFrame {
+    PhaseMs phase;
+    ScriptMs script;
+    int draws = 0, shadowDraws = 0, instances = 0, shadowInstances = 0, entities = 0;
 };
+
+struct PhaseWatch {
+    PhaseMs total;
+    float frameTotal = 0.0f, lastFrame = 0.0f, maxFrame = 0.0f;
+    int frames = 0;
+    void add(const PhaseMs& sample, float frameMs) {
+        total.poll += sample.poll;
+        total.cpu += sample.cpu;
+        total.stall += sample.stall;
+        total.jolt += sample.jolt;
+        total.skel += sample.skel;
+        total.sim += sample.sim;
+        total.render += sample.render;
+        total.acquire += sample.acquire;
+        total.present += sample.present;
+        total.wait += sample.wait;
+        total.other += sample.other;
+        total.gpu += sample.gpu;
+        frameTotal += frameMs;
+        lastFrame = frameMs;
+        maxFrame = std::max(maxFrame, frameMs);
+        ++frames;
+    }
+    void reset() {
+        total = {};
+        frameTotal = lastFrame = maxFrame = 0.0f;
+        frames = 0;
+    }
+};
+
+int entityCount(entt::registry& reg) { return (int)reg.storage<entt::entity>().size(); }
+
+void printHitch(unsigned long long frame, float frameMs, const PendingFrame& f) {
+    const PhaseMs& p = f.phase;
+    const ScriptMs& s = f.script;
+    std::printf("hitch: #%llu %.2f ms | poll %.2f cpu %.2f stall %.2f jolt %.2f skel %.2f sim %.2f rec %.2f "
+                "acq %.2f present %.2f wait %.2f other %.2f | lua ready %.2f anim %.2f phys %.2f trig %.2f ui %.2f "
+                "| draws %d+%d inst %d+%d ent %d\n",
+                frame, frameMs, p.poll, p.cpu, p.stall, p.jolt, p.skel, p.sim, p.render, p.acquire, p.present,
+                p.wait, p.other, s.ready, s.animate, s.physics, s.trigger, s.ui, f.draws, f.shadowDraws, f.instances,
+                f.shadowInstances, f.entities);
+}
 
 struct PaceWatch {
     float total = 0.0f, max = 0.0f;
@@ -216,12 +258,16 @@ int main(int argc, char** argv) {
     int64_t tickAccum = 0; // fixed-tick count, for the profile line (avg ticks/frame)
     float fps = 0.0f;
     const bool prof = engineOptions().profile;
+    engine.scriptMs.enabled = prof;
     if (prof && engine.hasDevice) {
         engine.graphics.profOn() = true; // CPU command-recording times
         app.setGpuProf(true);            // GPU timestamps, folded into app.gpu when each slot's fence is waited on
     }
     float uiAccum = 0.0f, acqAccum = 0.0f, drawAccum = 0.0f;
     PhaseWatch phaseMs;
+    PendingFrame pendingFrame;
+    bool havePendingFrame = false;
+    unsigned long long completedFrames = 0;
     PaceWatch pace;
     int frameCount = 0;
     while (rc == 0) {
@@ -230,19 +276,29 @@ int main(int argc, char** argv) {
         if (engine.hasWindow && app.windowShouldClose())
             break;
         const auto nowFrame = std::chrono::steady_clock::now();
+        const int64_t rawFrameNs =
+            std::chrono::duration_cast<std::chrono::nanoseconds>(nowFrame - lastFrame).count();
         // Frame time in integer ns, clamped so a hitch slows the sim down instead of making it jump.
-        const int64_t frameNs =
-            engine.hasWindow
-                ? std::min<int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(nowFrame - lastFrame).count(),
-                                    kMaxFrameNs)
-                : kHeadlessFrameNs;
+        const int64_t frameNs = engine.hasWindow ? std::min<int64_t>(rawFrameNs, kMaxFrameNs) : kHeadlessFrameNs;
         const float dt = (float)frameNs * 1e-9f;
         // Render-rate hook dt: same clamp as the old per-frame simDt, so _animate scripts see no change.
         const float frameDt = std::min(dt, kMaxPhysDt);
         lastFrame = nowFrame;
         acc += frameNs;
-        fpsAccum += dt;
-        ++fpsFrames;
+        if (havePendingFrame) {
+            PendingFrame completed = pendingFrame;
+            const float frameMs = (float)rawFrameNs * 1e-6f;
+            completed.phase.other = frameMs - completed.phase.workedMs();
+            phaseMs.add(completed.phase, frameMs);
+            fpsAccum += (float)rawFrameNs * 1e-9f;
+            ++fpsFrames;
+            engine.lastFrameMs = frameMs;
+            ++completedFrames;
+            if (prof && frameMs >= engineOptions().hitchMs)
+                printHitch(completedFrames, frameMs, completed);
+            havePendingFrame = false;
+        }
+        engine.scriptMs.reset();
         if (fpsAccum >= 0.5f) {
             fps = (float)fpsFrames / fpsAccum;
             const float fframes = (float)fpsFrames;
@@ -251,23 +307,31 @@ int main(int argc, char** argv) {
             const float gframes = (float)app.gpu.frames;
             const float gk = gframes > 0.0f ? 1.0f / gframes : 0.0f;
             const VkApp::GpuMs g = app.gpu;
-            engine.phase = {phaseMs.poll / fframes,    phaseMs.cpu / fframes,
-                            phaseMs.stall / fframes,   phaseMs.jolt / fframes,
-                            phaseMs.skel / fframes,    phaseMs.sim / fframes,
-                            phaseMs.rend / fframes,    g.span * gk,
-                            phaseMs.present / fframes, (phaseMs.wait + phaseMs.sleep) / fframes};
+            engine.phase = phaseMs.total.averaged(fframes);
+            engine.phase.gpu = g.span * gk;
+            engine.frameMs = phaseMs.frameTotal / fframes;
+            engine.lastFrameMs = phaseMs.lastFrame;
+            engine.maxFrameMs = phaseMs.maxFrame;
+            engine.gpuFrames = app.gpu.frames;
+            auto& p = engine.graphics.prof();
+            engine.draws = p.draws;
+            engine.shadowDraws = p.shadowDraws;
+            engine.instances = p.insts;
+            engine.shadowInstances = p.shadowInsts;
+            engine.entities = entityCount(engine.reg);
             if (prof) {
-                auto& p = engine.graphics.prof();
                 std::printf("prof: %5.1ffps gpu %6.2f (ui %4.2f shadow %5.2f opaque %5.2f blur %5.2f transp %5.2f "
                             "fog %5.2f tone %5.2f) rec %5.2f (ui %4.2f shadow %4.2f scene %4.2f tone %4.2f) "
                             "draws %4d+%3d inst %7d+%6d | poll %4.2f cpu %5.2f stall %5.2f jolt %4.2f skel %4.2f "
-                            "sim %4.2f ticks %4.2f ui %5.2f acq %4.2f present %4.2f wait %5.2f\n",
+                            "sim %4.2f ticks %4.2f ui %5.2f acq %4.2f present %4.2f wait %5.2f other %5.2f "
+                            "frame %5.2f\n",
                             fps, g.span * gk, g.ui * gk, g.shadow * gk, g.opaque * gk, g.blur * gk, g.transp * gk,
                             g.fog * gk, g.tone * gk, drawAccum / fframes, p.recUi / fframes, p.recShadow / fframes,
                             p.recScene / fframes, p.recTonemap / fframes, p.draws, p.shadowDraws, p.insts,
                             p.shadowInsts, engine.phase.poll, engine.phase.cpu, engine.phase.stall, engine.phase.jolt,
                             engine.phase.skel, engine.phase.sim, (double)tickAccum / fpsFrames, uiAccum / fframes,
-                            acqAccum / fframes, engine.phase.present, engine.phase.wait);
+                            acqAccum / fframes, engine.phase.present, engine.phase.wait, engine.phase.other,
+                            engine.frameMs);
                 p.reset();
             }
             app.gpu.reset();
@@ -516,16 +580,25 @@ int main(int argc, char** argv) {
             app.endFrame(); // headless: no draw/present — flush the soft/skin batch recorded this frame
         }
         const auto tRender = std::chrono::steady_clock::now();
-        phaseMs.poll += msBetween(nowFrame, tPoll);
-        phaseMs.wait += wait;
-        phaseMs.cpu += msBetween(tPoll, tSim) - frameJolt - frameSkel - frameSoft - frameStall;
-        phaseMs.stall += frameStall;
-        phaseMs.jolt += frameJolt;
-        phaseMs.skel += frameSkel;
-        phaseMs.sim += frameSoft;
-        phaseMs.rend += msBetween(tSim, tRender) - frameAcq - presented - slept;
-        phaseMs.present += presented;
-        phaseMs.sleep += slept;
+        pendingFrame.phase = {};
+        pendingFrame.phase.poll = msBetween(nowFrame, tPoll) - wait;
+        pendingFrame.phase.wait = wait + slept;
+        pendingFrame.phase.cpu = msBetween(tPoll, tSim) - frameJolt - frameSkel - frameSoft - frameStall;
+        pendingFrame.phase.stall = frameStall;
+        pendingFrame.phase.jolt = frameJolt;
+        pendingFrame.phase.skel = frameSkel;
+        pendingFrame.phase.sim = frameSoft;
+        pendingFrame.phase.render = msBetween(tSim, tRender) - frameAcq - presented - slept;
+        pendingFrame.phase.acquire = frameAcq;
+        pendingFrame.phase.present = presented;
+        pendingFrame.script = engine.scriptMs;
+        const auto& p = engine.graphics.prof();
+        pendingFrame.draws = p.draws;
+        pendingFrame.shadowDraws = p.shadowDraws;
+        pendingFrame.instances = p.insts;
+        pendingFrame.shadowInstances = p.shadowInsts;
+        pendingFrame.entities = entityCount(engine.reg);
+        havePendingFrame = true;
         if (engine.xr)
             pace.add(msBetween(nowFrame, tRender) - wait);
     }

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <numeric>
 #include <vector>
 
 namespace {
@@ -200,6 +201,21 @@ bool isAlphaTestTexture(const entt::registry& reg, entt::entity texture) {
     return false;
 }
 
+bool hasUniformNormalScale(const Mat4& m) {
+    const V3 x(m[0]), y(m[1]), z(m[2]);
+    const float xx = glm::dot(x, x), yy = glm::dot(y, y), zz = glm::dot(z, z);
+    const float scale2 = std::max({xx, yy, zz});
+    if (!std::isfinite(scale2) || scale2 <= 1e-20f)
+        return false;
+    const float tolerance = scale2 * 1e-4f;
+    if (std::abs(xx - yy) > tolerance || std::abs(xx - zz) > tolerance || std::abs(yy - zz) > tolerance ||
+        std::abs(glm::dot(x, y)) > tolerance || std::abs(glm::dot(x, z)) > tolerance ||
+        std::abs(glm::dot(y, z)) > tolerance)
+        return false;
+    const float determinant = glm::determinant(glm::mat3(m));
+    return std::isfinite(determinant) && determinant > 0.0f;
+}
+
 } // namespace
 
 void Renderer::releaseUi() {
@@ -229,6 +245,7 @@ int Renderer::addMesh(const Mesh& mesh) {
     g.idxCount = (uint32_t)mesh.indices.size();
     for (size_t v = 0; v + 2 < mesh.pos.size(); v += 3)
         g.boundRadius = std::max(g.boundRadius, glm::length(V3{mesh.pos[v], mesh.pos[v + 1], mesh.pos[v + 2]}));
+    g.animated = !mesh.joints.empty() || !mesh.weights.empty() || !mesh.shapes.empty();
     // TRANSFER bits: soft bodies copy pos→posPrev (render interpolation) at each tick start
     vkMakeBufferDev(m_dev, m_pdev, g.pos, g.posMem, attrSize,
                     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
@@ -522,19 +539,111 @@ int Renderer::textureFor(entt::entity e, entt::registry& reg) {
 }
 
 
+void Renderer::rebuildInstanceChunks(InstancedMesh& im, float meshRadius) {
+    const auto n = (uint32_t)im.stage.size();
+    im.chunks.clear();
+    im.order.clear();
+    if (n == 0)
+        return;
+
+    auto scale = [](const Mat4& m) {
+        return std::max({glm::length(glm::vec3(m[0])), glm::length(glm::vec3(m[1])), glm::length(glm::vec3(m[2]))});
+    };
+    auto expand = [&](const Mat4& m, V3& lo, V3& hi) {
+        const V3 center = V3(m[3]);
+        const float radius = meshRadius * scale(m);
+        lo = glm::min(lo, center - V3(radius));
+        hi = glm::max(hi, center + V3(radius));
+    };
+    auto appendChunk = [&](uint32_t first, uint32_t count) {
+        InstanceChunk chunk;
+        chunk.first = first;
+        chunk.count = count;
+        const Mat4& firstMatrix = im.order.empty() ? im.stage[first] : im.stage[im.order[first]];
+        const V3 center = V3(firstMatrix[3]);
+        const float radius = meshRadius * scale(firstMatrix);
+        V3 lo = center - V3(radius), hi = center + V3(radius);
+        for (uint32_t i = 1; i < count; ++i) {
+            const uint32_t index = im.order.empty() ? first + i : im.order[first + i];
+            expand(im.stage[index], lo, hi);
+        }
+        chunk.center = (lo + hi) * 0.5f;
+        chunk.radius = glm::length(hi - chunk.center);
+        im.chunks.push_back(chunk);
+    };
+
+    V3 lo = V3(im.stage[0][3]), hi = lo;
+    for (uint32_t i = 1; i < n; ++i) {
+        const V3 center = V3(im.stage[i][3]);
+        lo = glm::min(lo, center);
+        hi = glm::max(hi, center);
+    }
+    const V3 extent = hi - lo;
+    auto quantize = [](float value, float low, float size) {
+        if (size <= 1e-6f)
+            return 0u;
+        const float t = std::clamp((value - low) / size, 0.0f, 1.0f);
+        return (uint32_t)(t * 1023.0f);
+    };
+    auto morton = [](uint32_t x, uint32_t y, uint32_t z) {
+        uint64_t code = 0;
+        for (uint32_t bit = 0; bit < 10; ++bit) {
+            code |= (uint64_t)((x >> bit) & 1u) << (bit * 3);
+            code |= (uint64_t)((y >> bit) & 1u) << (bit * 3 + 1);
+            code |= (uint64_t)((z >> bit) & 1u) << (bit * 3 + 2);
+        }
+        return code;
+    };
+    std::vector<uint64_t> keys(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        const V3 center = V3(im.stage[i][3]);
+        keys[i] = morton(quantize(center.x, lo.x, extent.x), quantize(center.y, lo.y, extent.y),
+                         quantize(center.z, lo.z, extent.z));
+    }
+    im.order.resize(n);
+    std::iota(im.order.begin(), im.order.end(), 0u);
+    std::sort(im.order.begin(), im.order.end(), [&](uint32_t a, uint32_t b) {
+        if (keys[a] != keys[b])
+            return keys[a] < keys[b];
+        return a < b;
+    });
+
+    // Small scatters get several independent bounds without creating tiny draws; large scatters keep bounded draw counts.
+    const uint32_t chunkSize =
+        n <= 1024 ? std::clamp(n / 8, 16u, 128u) : std::clamp((n + 63) / 64, 1024u, 8192u);
+    for (uint32_t first = 0; first < n; first += chunkSize)
+        appendChunk(first, std::min(chunkSize, n - first));
+}
+
+void Renderer::uploadInstanceMatrices(InstancedMesh& im) {
+    const VkDeviceSize bytes = (VkDeviceSize)im.stage.size() * sizeof(Mat4);
+    if (im.order.empty()) {
+        vkWriteBuffer(m_dev, im.instMem[m_slot], im.stage.data(), bytes);
+        return;
+    }
+    void* p = nullptr;
+    VK(vkMapMemory(m_dev, im.instMem[m_slot], 0, bytes, 0, &p));
+    auto* dst = static_cast<char*>(p);
+    for (size_t i = 0; i < im.order.size(); ++i)
+        std::memcpy(dst + i * sizeof(Mat4), &im.stage[im.order[i]], sizeof(Mat4));
+    vkUnmapMemory(m_dev, im.instMem[m_slot]);
+}
+
 void Renderer::writeInstances(int instId, const Mat4& groupWorld, const Instances* insts) {
     InstancedMesh& im = m_insts[(size_t)instId];
     const uint32_t n = insts ? (uint32_t)(insts->poses.size() / 10) : 1u;
     im.instCount = n > 0 ? n : 1u;
 
-    // Static scatter (grass, rocks) is the common case: skip the compose and the upload when nothing moved. Moving
-    // entities have no poses to compare, so they rebuild every frame - one matrix, and the same cost as the old
-    // per-frame ModelUbo write.
-    const bool same = insts && im.staged && im.lastPoses == insts->poses &&
+    // Static scatter is the common case: an internal revision makes the unchanged check O(1), while Lua writes
+    // still invalidate it through the normal component mutation path.
+    const uint32_t count = n > 0 ? n : 1u;
+    const bool same = insts && im.staged && im.usesInstancePoses && im.lastRevision == insts->revision &&
+                      im.stage.size() == (size_t)count &&
                       std::memcmp(&im.lastGroup, &groupWorld, sizeof(Mat4)) == 0;
     if (!same) {
-        im.stage.resize(n > 0 ? n : 1);
-        if (insts) {
+        im.stage.resize(count);
+        im.uniformScale = true;
+        if (insts && n > 0) {
             for (uint32_t i = 0; i < n; ++i) {
                 const float* p = insts->poses.data() + (size_t)i * 10;
                 Transform t;
@@ -542,14 +651,27 @@ void Renderer::writeInstances(int instId, const Mat4& groupWorld, const Instance
                 t.quat = {p[6], p[3], p[4], p[5]}; // Lua quats are {x,y,z,w}, glm's are {w,x,y,z}
                 t.scale = {p[7], p[8], p[9]};
                 im.stage[i] = groupWorld * t.toMat4();
+                im.uniformScale = im.uniformScale && hasUniformNormalScale(im.stage[i]);
             }
         } else {
             im.stage[0] = groupWorld;
+            im.uniformScale = hasUniformNormalScale(groupWorld);
         }
-        im.lastPoses = insts ? insts->poses : std::vector<float>{};
+        im.lastRevision = insts ? insts->revision : 0;
+        im.usesInstancePoses = insts != nullptr;
         im.lastGroup = groupWorld;
         im.staged = true;
         im.poseVer++;
+    }
+
+    const bool useChunks = insts && n > 1 && !im.noCull;
+    if (useChunks && (!same || im.chunks.empty())) {
+        rebuildInstanceChunks(im, m_geoms[(size_t)im.geom].boundRadius);
+        ++im.poseVer;
+    } else if (!useChunks && (!im.chunks.empty() || !im.order.empty())) {
+        im.chunks.clear();
+        im.order.clear();
+        ++im.poseVer;
     }
 
     if (n > im.instCap) { // rare: only when an Instances component grows (scene load, a scatter added at runtime)
@@ -571,7 +693,7 @@ void Renderer::writeInstances(int instId, const Mat4& groupWorld, const Instance
     }
 
     if (im.slotVer[m_slot] != (int32_t)im.poseVer && !im.stage.empty()) {
-        vkWriteBuffer(m_dev, im.instMem[m_slot], im.stage.data(), (VkDeviceSize)im.stage.size() * sizeof(Mat4));
+        uploadInstanceMatrices(im);
         im.slotVer[m_slot] = (int32_t)im.poseVer;
     }
 }
@@ -590,6 +712,12 @@ void Renderer::onRenderableDestroyed(entt::registry&, entt::entity e) {
         m_entInst.erase(it);
     }
     m_entGeom.erase(e);
+}
+
+void Renderer::invalidateInstances(entt::registry&, entt::entity e) {
+    const auto it = m_entInst.find(e);
+    if (it != m_entInst.end())
+        m_insts[(size_t)it->second].staged = false;
 }
 
 

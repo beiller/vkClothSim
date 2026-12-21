@@ -59,6 +59,11 @@ static bool validateHeightFieldShape(entt::registry& reg, entt::entity e, std::s
     return true;
 }
 
+static bool instancesAfterWrite(entt::registry& reg, entt::entity e, std::string&) {
+    ++reg.get<Instances>(e).revision;
+    return true;
+}
+
 static bool validateGeometry(entt::registry& reg, entt::entity e, std::string& err);
 static bool bindSkeleton(entt::registry& reg, entt::entity e, std::string& err);
 static bool animClipAfterWrite(entt::registry& reg, entt::entity e, std::string& err);
@@ -89,7 +94,7 @@ static std::span<const CompReg> comps() {
         CMP(ControllerInput),
         CMP(MouseInput),
         CMP(Renderable),
-        CMP(Instances),
+        CMPV(Instances, instancesAfterWrite),
         CMP(Texture),
         CMPV(Geometry, validateGeometry),
         CMPV(Skeleton, bindSkeleton),

@@ -126,6 +126,8 @@ entt::entity Renderer::resolveTex(entt::registry& reg, entt::entity e) {
 // world transform, so the vertex shader always reads instB.m[gl_InstanceIndex] and has no non-instanced path at all.
 void Renderer::watch(entt::registry& reg) {
     reg.on_destroy<Renderable>().connect<&Renderer::onRenderableDestroyed>(this);
+    reg.on_construct<Instances>().connect<&Renderer::invalidateInstances>(this);
+    reg.on_destroy<Instances>().connect<&Renderer::invalidateInstances>(this);
     reg.on_destroy<Texture>().connect<&Renderer::onTextureDestroyed>(this);
     reg.on_destroy<GPUTexture>().connect<&Renderer::onGpuTextureDestroyed>(this);
     reg.on_destroy<Geometry>().connect<&Renderer::onGeometryDestroyed>(this);
@@ -200,6 +202,32 @@ void Renderer::setViewProj(const CameraView& cv) {
     m_camView = cv;
 }
 
+void Renderer::updateFrustum(const CameraView& cv) {
+    const Mat4 invView = glm::inverse(cv.view);
+    const V3 right = glm::normalize(V3(invView[0]));
+    const V3 up = glm::normalize(V3(invView[1]));
+    const V3 forward = -glm::normalize(V3(invView[2]));
+    auto plane = [&](int i, const V3& normal, const V3& point) {
+        m_frustumNormal[i] = normal;
+        m_frustumDistance[i] = -glm::dot(normal, point);
+    };
+    plane(0, forward, cv.pos + forward * cv.zNear);
+    plane(1, -forward, cv.pos + forward * cv.zFar);
+    plane(2, -right + cv.tanR * forward, cv.pos);
+    plane(3, right - cv.tanL * forward, cv.pos);
+    plane(4, -up + cv.tanU * forward, cv.pos);
+    plane(5, up - cv.tanD * forward, cv.pos);
+}
+
+bool Renderer::sphereInFrustum(const V3& center, float radius) const {
+    for (int i = 0; i < 6; ++i) {
+        const float distance = glm::dot(m_frustumNormal[i], center) + m_frustumDistance[i];
+        if (distance + radius * glm::length(m_frustumNormal[i]) < 0.0f)
+            return false;
+    }
+    return true;
+}
+
 void Renderer::writeViewUbo(const CameraView& cv, float envIntensity, VkExtent2D ext, float sssCurvScale) {
     ViewUbo u{};
     std::memcpy(u.viewProj, &cv.viewProj, 64);
@@ -265,6 +293,7 @@ void Renderer::prepBuffers(entt::registry& reg) {
             }
         Mat4 model = Mat4(1.0f);
         const bool isSoft = reg.try_get<SoftBodyData>(e) != nullptr;
+        im.noCull = isSoft || alphaMode == 2 || refraction > 0.0f || m_geoms[(size_t)im.geom].animated;
         if (const auto* wt = reg.try_get<WorldTransform>(e)) {
             im.wpos = wt->pos;
             // soft-body vertices are simulated in world space: their WorldTransform is the pin anchor, not a render
@@ -292,6 +321,7 @@ void Renderer::prepBuffers(entt::registry& reg) {
                       refraction, ior, normalScale, ssssScale, ssssSplit, uvOffset, uvScale, uvRotation);
         mb.interpSoft = isSoft ? 1.0f : 0.0f; // vertex shader mixes posPrev→pos for soft bodies only
         mb.interpAlpha = m_interpAlpha;
+        mb.normalMode[0] = im.uniformScale ? 1.0f : 0.0f;
         vkWriteBuffer(m_dev, im.modelMem[m_slot], &mb, sizeof(ModelUbo));
     }
 }
@@ -326,11 +356,13 @@ void Renderer::renderOpaquePass(VkCommandBuffer cmd, VkApp& app, const float bg[
     drawSky(cmd); // first, with no depth test: everything below draws over it
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipe);
     setPassId(cmd, m_pl, 0.0f);
-    for (size_t ii = 0; ii < m_insts.size(); ++ii) {
-        const auto& im = m_insts[ii];
+    auto cull = [this](const V3& center, float radius) {
+        return sphereInFrustum(center, radius);
+    };
+    for (auto& im : m_insts) {
         if (!im.visible || im.dead || im.alphaMode == 2 || im.refraction > 0.0f)
             continue;
-        drawInstance(cmd, m_pl, m_geoms[im.geom], im.set[m_slot], im.instCount);
+        drawVisibleInstances(cmd, m_pl, im, im.set[m_slot], cull);
     }
     vkCmdEndRenderPass(cmd);
 }
@@ -362,15 +394,19 @@ void Renderer::renderTransparentPass(VkCommandBuffer cmd, VkApp& app, const V3& 
     });
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeBlend);
     setPassId(cmd, m_pl, passId);
+    auto cull = [this](const V3& center, float radius) {
+        return sphereInFrustum(center, radius);
+    };
     for (int i : trans) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                          m_insts[i].refraction > 0.0f ? m_pipeBlendCull : m_pipeBlend);
-        drawInstance(cmd, m_pl, m_geoms[m_insts[i].geom], m_insts[i].setTrans[m_slot], m_insts[i].instCount);
+        auto& im = m_insts[i];
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, im.refraction > 0.0f ? m_pipeBlendCull : m_pipeBlend);
+        drawVisibleInstances(cmd, m_pl, im, im.setTrans[m_slot], cull);
     }
     vkCmdEndRenderPass(cmd);
 }
 
 void Renderer::renderSceneBuffers(VkCommandBuffer cmd, VkApp& app, const float bg[3], const CameraView& cv) {
+    updateFrustum(cv);
     const VkExtent2D ext = app.renderExtent();
     const uint32_t mips = app.sceneColorMips();
     renderOpaquePass(cmd, app, bg);
@@ -589,7 +625,7 @@ void Renderer::writeLights(const entt::registry& reg) {
     LightsUbo u{};
     int n = 0;
     reg.view<WorldTransform, PointLight>().each([&](auto, const WorldTransform& wt, const PointLight& p) {
-        if (n >= kMaxLights)
+        if (n >= kMaxLights || p.on < 0.5f || p.intensity <= 0.0f)
             return;
         LightGPU& g = u.lights[n++];
         g.pos[0] = wt.pos.x;
@@ -602,7 +638,8 @@ void Renderer::writeLights(const entt::registry& reg) {
         g.radius = p.radius;
         g.on = p.on;
         g.shadowNear = p.shadowNear;
-        g.shadowFar = p.shadowFar;
+        // A negative far plane takes the shaders' existing unshadowed early-out, without a cube fetch.
+        g.shadowFar = p.castShadow ? p.shadowFar : -1.0f;
         g.shadowNormalBias = p.shadowNormalBias;
         g.biasBase = p.shadowBiasBase;
         g.biasSlope = p.shadowBiasSlope;
@@ -614,7 +651,7 @@ void Renderer::writeLights(const entt::registry& reg) {
 }
 
 void Renderer::drawInstance(VkCommandBuffer cmd, VkPipelineLayout pl, const GpuMesh& g, VkDescriptorSet set,
-                            uint32_t nInstances) {
+                            uint32_t nInstances, uint32_t firstInstance, bool bindResources) {
     if (pl == m_shadowPl) { // the shadow passes share this helper; count them apart from the scene passes
         ++m_stats.shadowDraws;
         m_stats.shadowInsts += nInstances;
@@ -622,9 +659,11 @@ void Renderer::drawInstance(VkCommandBuffer cmd, VkPipelineLayout pl, const GpuM
         ++m_stats.draws;
         m_stats.insts += nInstances;
     }
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, 1, &set, 0, nullptr);
-    vkCmdBindIndexBuffer(cmd, g.ibuf, 0, VK_INDEX_TYPE_UINT32);
-    vkCmdDrawIndexed(cmd, g.idxCount, nInstances, 0, 0, 0);
+    if (bindResources) {
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pl, 0, 1, &set, 0, nullptr);
+        vkCmdBindIndexBuffer(cmd, g.ibuf, 0, VK_INDEX_TYPE_UINT32);
+    }
+    vkCmdDrawIndexed(cmd, g.idxCount, nInstances, 0, 0, firstInstance);
 }
 
 void Renderer::draw(VkCommandBuffer cmd, VkApp& app, uint32_t fb, entt::registry& reg, const RenderSettings& rs) {
@@ -673,12 +712,10 @@ void Renderer::draw(VkCommandBuffer cmd, VkApp& app, uint32_t fb, entt::registry
     drawTonemapRegion(cmd, app, fb, {0, 0, ext.width, ext.height}, true);
     recMs(prof.recTonemap);
     app.stamp(cmd, VkApp::kStampEnd);
-    if (profOn) {
-        prof.draws = m_stats.draws;
-        prof.insts = m_stats.insts;
-        prof.shadowDraws = m_stats.shadowDraws;
-        prof.shadowInsts = m_stats.shadowInsts;
-    }
+    prof.draws = m_stats.draws;
+    prof.insts = m_stats.insts;
+    prof.shadowDraws = m_stats.shadowDraws;
+    prof.shadowInsts = m_stats.shadowInsts;
     vkCmdEndRenderPass(cmd);
     // --shot N PATH: after frame N, dump the tonemapped swapchain image to PATH
     const bool shot = m_shotFrame > 0 && ++m_shotSeen == (uint32_t)m_shotFrame;

@@ -27,8 +27,9 @@ struct ModelUbo {
     float uvScale[2];    // 160
     float uvRotation;    // 168 radians, counter-clockwise about the UV origin
     float pad1;          // 172
+    float normalMode[4]; // 176: x = 1 for the uniform-scale normal fast path
 };
-static_assert(sizeof(ModelUbo) == 176, "ModelUbo must match the shader std140 layout");
+static_assert(sizeof(ModelUbo) == 192, "ModelUbo must match the shader std140 layout");
 
 struct ViewUbo {
     float viewProj[16]; // 0

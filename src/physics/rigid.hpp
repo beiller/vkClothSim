@@ -100,7 +100,8 @@ private:
     bool makeJoint(entt::entity e, const Joint& j);
     bool makeSixDofJoint(entt::entity e, const SixDofJoint& j);
     void releaseJoint(int idx);
-    static uint64_t shapeFingerprint(const entt::registry& reg, const std::vector<entt::entity>& cols);
+    static uint64_t shapeFingerprint(const entt::registry& reg, const std::vector<entt::entity>& cols,
+                                     const Transform* body = nullptr);
     static Applied appliedFor(const RigidBody& rb, uint64_t shapeHash, bool kinematic);
     void syncScalars(entt::entity e, const RigidBody& rb);
     void rebuildBody(entt::entity e, const entt::registry& reg, const RigidBody& rb, const Transform& t);
