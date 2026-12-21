@@ -27,7 +27,7 @@ Environment maps are generated on the GPU from equirectangular textures with PCF
 ### Collision shape decomposition
 Two algorithms fit physics shapes to arbitrary meshes from Lua:
 - **Tapered-capsule compounds** — `physics.fit_capsule` fits chains of tapered capsules (spheres for blob-like clouds) to a vertex cloud, with per-part error metrics. The solver in [`solvers/collision_shape_solver.h`](solvers/collision_shape_solver.h) is unit-tested by `collision_shape_solver_test`; the ragdoll workflow in [caps_fit.lua](assets/scenes/caps_fit.lua) fits each bone's rest-pose vertices and builds a TaperedCapsule skeleton from the result.
-- **Convex hulls** — `physics.convex_decompose` runs CoACD convex decomposition ([`src/physics/mesh_decomp.cpp`](src/physics/mesh_decomp.cpp)) and returns per-part vertex sets ready for `ConvexHullShape` colliders; degenerate input falls back to a single full-mesh hull for small meshes. See [sword_decomp.lua](assets/scenes/sword_decomp.lua).
+- **Convex hulls** — `physics.convex_decompose` runs VHACD convex decomposition ([`src/physics/mesh_decomp.cpp`](src/physics/mesh_decomp.cpp)) and returns per-part vertex sets ready for `ConvexHullShape` colliders; degenerate input falls back to a single full-mesh hull for small meshes. See [sword_decomp.lua](assets/scenes/sword_decomp.lua).
 
 ### OpenXR / VR
 Full stereo OpenXR path: per-eye views from the runtime pose, controller tracking, and a clean camera hand-off — while an XR pose exists all scene cameras are deactivated and the VR camera drives rendering.

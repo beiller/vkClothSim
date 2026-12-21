@@ -310,6 +310,17 @@ static const FieldDesc kConvexHullShape[] = {
     /// flat {x,y,z,...} hull vertices (e.g. from physics.convex_decompose)
     {"points", OFF(ConvexHullShape, points), FieldKind::FloatArr},
 };
+/// HeightFieldShape | square Y-up height field: row-major heights, sampleCount per axis, offset/scale in metres
+static const FieldDesc kHeightFieldShape[] = {
+    /// sampleCount squared height samples in row-major order
+    {"heights", OFF(HeightFieldShape, heights), FieldKind::FloatArr},
+    /// number of samples along each grid axis
+    {"sampleCount", OFF(HeightFieldShape, sampleCount), FieldKind::SliderI, 3.0f, 16384.0f},
+    /// local-space position of grid sample (0, 0)
+    {"offset", OFF(HeightFieldShape, offset), FieldKind::DragV3},
+    /// local-space spacing per sample on X/Z and height scale on Y
+    {"scale", OFF(HeightFieldShape, scale), FieldKind::DragV3},
+};
 /// Collider | links a shape entity to a body: `shape` = shape entity ref
 static const FieldDesc kCollider[] = {
     /// the shape entity (CapsuleShape/BoxShape/TaperedCapsule/SphereShape/ConvexHullShape)
@@ -776,6 +787,7 @@ static const TypeDesc kTypes[] = {
     {"TaperedCapsule", kTaperedCapsule},
     {"SphereShape", kSphereShape},
     {"ConvexHullShape", kConvexHullShape},
+    {"HeightFieldShape", kHeightFieldShape},
     {"Collider", kCollider},
     {"Joint", kJoint},
     {"SixDofJoint", kSixDofJoint},
@@ -847,6 +859,8 @@ inline std::vector<std::pair<const TypeDesc*, std::function<const void*()>>> ent
         add("SphereShape", liveRef<SphereShape>(reg, e));
     if (reg.try_get<ConvexHullShape>(e))
         add("ConvexHullShape", liveRef<ConvexHullShape>(reg, e));
+    if (reg.try_get<HeightFieldShape>(e))
+        add("HeightFieldShape", liveRef<HeightFieldShape>(reg, e));
     if (reg.try_get<Collider>(e))
         add("Collider", liveRef<Collider>(reg, e));
     if (reg.try_get<Joint>(e))

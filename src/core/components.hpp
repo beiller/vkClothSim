@@ -94,6 +94,13 @@ struct ConvexHullShape {
     std::vector<float> points;
 };
 
+struct HeightFieldShape {
+    std::vector<float> heights;
+    int sampleCount = 0;
+    V3 offset{};
+    V3 scale{1, 1, 1};
+};
+
 struct Collider {
     entt::entity shape = entt::null;
 };

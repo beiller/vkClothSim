@@ -6,8 +6,7 @@ local MAX_HULLS = 8
 local MAX_VERTS = 64
 local THRESHOLD = 0.05
 
--- An L-shaped prism, concave by construction and built in code, so decomposition coverage has no asset
--- dependency: the shipped glb meshes are art geometry that CoACD rejects as non-manifold (0 hulls)
+-- An L-shaped prism, concave by construction and built in code, so decomposition coverage has no asset dependency.
 local function lShapeGeo()
     return mesh.extrude({ profile = { { 0, 0 }, { 2, 0 }, { 2, 1 }, { 1, 1 }, { 1, 3 }, { 0, 3 } }, height = 1.0 })
 end

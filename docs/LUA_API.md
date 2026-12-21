@@ -63,7 +63,7 @@ Do not edit by hand; re-run the generator after API changes. Every function must
   - [`physics.penetration(shape: entity, pos: vec3, excludes?: table, layer?: int) -> table|nil`](#physicspenetrationshape-entity-pos-vec3-excludes-table-layer-int---tablenil)
   - [`physics.raycast_screen(mx: number, my: number, maxDist: number, excludes?: table, cam?: entity, layer?: int) -> table|nil`](#physicsraycastscreenmx-number-my-number-maxdist-number-excludes-table-cam-entity-layer-int---tablenil)
   - [`physics.screen_ray(mx, my, cam?) -> {origin, dir}|nil`](#physicsscreenraymx-my-cam---origin-dirnil)
-  - [`physics.convex_decompose(mesh: entity|table, maxHulls?: number, maxVertsPerHull?: number, threshold?: number) -> table`](#physicsconvexdecomposemesh-entitytable-maxhulls-number-maxvertsperhull-number-threshold-number---table)
+  - [`physics.convex_decompose(mesh: entity|table, maxHulls?: number, maxVertsPerHull?: number, threshold?: number, opts?: table) -> table`](#physicsconvexdecomposemesh-entitytable-maxhulls-number-maxvertsperhull-number-threshold-number-opts-table---table)
   - [`physics.collision_exception(a: entity, b: entity, on?: bool)`](#physicscollisionexceptiona-entity-b-entity-on-bool)
 - [soft](#soft)
   - [`soft.set_floor(y: number)`](#softsetfloory-number)
@@ -123,6 +123,7 @@ Do not edit by hand; re-run the generator after API changes. Every function must
   - [TaperedCapsule](#taperedcapsule)
   - [SphereShape](#sphereshape)
   - [ConvexHullShape](#convexhullshape)
+  - [HeightFieldShape](#heightfieldshape)
   - [Collider](#collider)
   - [Joint](#joint)
   - [SixDofJoint](#sixdofjoint)
@@ -426,9 +427,9 @@ raycast from the camera through a window cursor position (same coordinates as Mo
 
 the world-space ray through cursor pixel (mx,my) from the camera (the active one when omitted). No cast is performed - use raycast_screen for that.
 
-### `physics.convex_decompose(mesh: entity|table, maxHulls?: number, maxVertsPerHull?: number, threshold?: number) -> table`
+### `physics.convex_decompose(mesh: entity|table, maxHulls?: number, maxVertsPerHull?: number, threshold?: number, opts?: table) -> table`
 
-decompose a mesh into convex hulls (CoACD). `mesh` is an entity with Geometry or a raw Geometry field table {pos, nrm?, uv?, idx}. Returns an array of hulls, each a flat {x,y,z,...} point list ready for ConvexHullShape.points; falls back to one hull of all vertices on degenerate input.
+decompose a mesh into convex hulls with VHACD. `mesh` is an entity with Geometry or a raw Geometry field table {pos, nrm?, uv?, idx}. Returns an array of hulls, each a flat {x,y,z,...} point list ready for ConvexHullShape.points. Options may instead be a table in argument 2. `opts` supports resolution (10000..10000000), fillMode ("flood", "raycast", "surface"), shrinkWrap, maxRecursionDepth (2..64), and minEdgeLength (1..32). `threshold` is a normalized volume-error fraction (0.05 = 5%). Falls back to one hull of all vertices on degenerate input.
 
 ### `physics.collision_exception(a: entity, b: entity, on?: bool)`
 
@@ -879,7 +880,7 @@ GPU PBD soft-body params: pinned (0=free, >0=pinned), solver steps/passes, mass/
 | tension | number | [0.5, 1.5] | global rest-length scale for all constraints (1 = as built; >1 stretches the cloth) |
 | friction | number | [0.0, 50.0] | contact friction: caps tangential slip per contact correction |
 | cons | number[] |  | distance constraints as flat {a, b, rest, k} quads (vertex indices, rest length, stiffness) |
-| pinW | number[] |  | per-vertex pin weight in [0,1], one entry per vertex (0 = free); pulls the vertex toward its pin target with step-independent stiffness (1 = hard pin) |
+| pinW | number[] |  | step-independent stiffness (1 = hard pin) |
 | pinMap | int[] |  | optional target remap: cloth vertex i takes its pin target from source vertex pinMap[i] (default identity) |
 | pinSrc | entity-ref |  | pin target source mesh entity (null = the body's own current positions); refreshed by soft.update_pins |
 
@@ -954,6 +955,17 @@ convex-hull collider shape: `points` = flat xyz triples of the hull vertices
 | field | type | range | description |
 |---|---|---|---|
 | points | number[] |  | flat {x,y,z,...} hull vertices (e.g. from physics.convex_decompose) |
+
+### HeightFieldShape
+
+square Y-up height field: row-major heights, sampleCount per axis, offset/scale in metres
+
+| field | type | range | description |
+|---|---|---|---|
+| heights | number[] |  | sampleCount squared height samples in row-major order |
+| sampleCount | int | [3.0, 16384.0] | number of samples along each grid axis |
+| offset | vec3 |  | local-space position of grid sample (0, 0) |
+| scale | vec3 |  | local-space spacing per sample on X/Z and height scale on Y |
 
 ### Collider
 

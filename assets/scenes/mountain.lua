@@ -1,3 +1,5 @@
+local ruins = require("scenes/ruins")
+
 local function hash2(x, z)
     local value = math.sin(x * 127.1 + z * 311.7) * 43758.5453
     return value - math.floor(value)
@@ -210,6 +212,10 @@ local function loadSpruceLibrary()
         if scene.has(entity, "Material") then
             local material = scene.component(entity, "Material")
             material.roughness = 1.0
+            if material.alphaMode == 2 then
+                material.alphaMode = 1
+                material.alphaCutoff = 0.5
+            end
         end
     end
     return library
@@ -233,9 +239,9 @@ local SPRUCE_UPRIGHT = { -0.7071068, 0, 0, 0.7071068 }
 local function scatterForest(library)
     math.randomseed(7319)
     local trees = {}
-    for _ = 1, 900 do
+    for _ = 1, 200 do
         local x = -250 + math.random() * 500
-        local z = -50 - math.random() * 250
+        local z = 125 - math.random() * 250
         local height = sampleHeight(x, z)
         if height < 190 then
             local scale = 0.5 + math.random() * 1.3
@@ -283,16 +289,15 @@ local function scatterGrass()
     end
     math.randomseed(991)
     local poses = {}
-    for _ = 1, 300000 do
-        local x = (math.random() - 0.5) * 240
-        local z = -75 + math.random() * 143
+    for _ = 1, 500000 do
+        local x = (-500 + math.random() * 1000) * 0.75
+        local z = (150 - math.random() * 400) * 0.75
         local height = sampleHeight(x, z)
-        local scale = 1.2 + math.random() * 1.3
+        local scale = 3 + math.random() * 10.0
         local q = math.qaxis({ 0, 1, 0 }, math.random() * 2 * math.pi)
         appendPose(poses, x, height, z, q, scale)
     end
     local materialRef = scene.component(geometry, "MaterialRef")
-    print("GRASSREAD", type(materialRef), materialRef and type(materialRef.material) or "-", tostring(materialRef and materialRef.material))
     if materialRef and materialRef.material then
         local material = scene.component(materialRef.material, "Material")
         material.baseColor = { 0.55, 0.85, 0.25 }
@@ -310,6 +315,101 @@ local function scatterGrass()
     })
 end
 
+
+local function scatterFlower()
+    local library = loadSimpleGlbLibrary("local/adventure1/flower1.glb")
+    local geometry = library["Plane.002"]
+    if not geometry then
+        return
+    end
+    math.randomseed(912341)
+    local clusters = {}
+    for _ = 1, 96 do
+        clusters[#clusters + 1] = {
+            x = (-500 + math.random() * 1000) * 0.75,
+            z = (150 - math.random() * 400) * 0.75,
+            radius = 8 + math.random() * 18
+        }
+    end
+    local poses = {}
+    for _ = 1, 10000 do
+        local cluster = clusters[math.random(#clusters)]
+        local angle = math.random() * 2 * math.pi
+        local distance = cluster.radius * math.random() ^ 2
+        local x = cluster.x + math.cos(angle) * distance
+        local z = cluster.z + math.sin(angle) * distance
+        local height = sampleHeight(x, z)
+        local scale = 1.2 + math.random() * 10.0
+        local q = math.qaxis({ 0, 1, 0 }, math.random() * 2 * math.pi)
+        appendPose(poses, x, height, z, q, scale)
+    end
+    local materialRef = scene.component(geometry, "MaterialRef")
+    if materialRef and materialRef.material then
+        local material = scene.component(materialRef.material, "Material")
+        -- material.baseColor = { 0.55, 0.85, 0.25 }
+        material.roughness = 1.0
+        material.alphaCutoff = 0.15
+        material.ssssWeight = { 0.6, 0.7, 0.3 }
+        material.ssssScale = 0.2
+        material.ssssSplit = 0.4
+    end
+    scene.instance(geometry, {
+        poses = poses,
+        name = "foreground_flowers",
+        -- noShadow = true,
+        material = materialRef and materialRef.material
+    })
+end
+
+local function addTerrainCollider()
+    local shape = scene.entity("terrain_heightfield")
+    scene.replace(shape, "HeightFieldShape", {
+        heights = heightField,
+        sampleCount = ERODE_CW,
+        offset = { -ERODE_SPAN / 2, 0, -ERODE_SPAN / 2 },
+        scale = {
+            ERODE_SPAN / (ERODE_CW - 1),
+            1,
+            ERODE_SPAN / (ERODE_CH - 1)
+        }
+    })
+    local col = scene.entity("terrain_collider")
+    scene.replace(col, "Collider", { shape = shape })
+    scene.replace(scene.get_entity("mountains"), "KinematicBody", { colliders = { col } })
+end
+
+local function addMountainBalls()
+    local radius = 2.0
+    local geometry = addGeometry("mountain_ball_geometry", mesh.sphere({ radius = radius, subdiv = 3 }))
+    local material = scene.entity("mat_mountain_ball")
+    scene.replace(material, "Material", {
+        baseColor = { 0.85, 0.28, 0.08 },
+        roughness = 0.35
+    })
+    local shape = scene.entity("mountain_ball_shape")
+    scene.replace(shape, "SphereShape", { radius = radius })
+    local col = scene.entity("mountain_ball_collider")
+    scene.replace(col, "Collider", { shape = shape })
+    local starts = {
+        { -12, -45 },
+        { 10, -70 },
+        { -4, -95 },
+        { 18, -120 }
+    }
+    for i, start in ipairs(starts) do
+        local x, z = start[1], start[2]
+        local name = "mountain_ball_" .. i
+        place(name, geometry, "mat_mountain_ball", { x, sampleHeight(x, z) + radius + 1.0, z })
+        scene.replace(scene.get_entity(name), "RigidBody", {
+            mass = 10.0,
+            friction = 0.8,
+            restitution = 0.1,
+            damping = 0.02,
+            colliders = { col }
+        })
+    end
+end
+
 function _on_ready(self)
     local groundGeometry = addGeometry("ground_geometry", mesh.plane({ cw = 2, ch = 2, span = 20000 }))
     place("ground", groundGeometry, "mat_ground", { 0, -3, 0 })
@@ -320,10 +420,27 @@ function _on_ready(self)
     scene.component(scene.get_entity("mountains"), "Renderable").noShadow = true
     local mountainEntity = addGeometry("mountain_geometry", mountainGeometry)
     place("background_mountain", mountainEntity, "mat_mountain", { 0, 0, 0 })
+    addTerrainCollider()
+    addMountainBalls()
 
     for _, pt in ipairs({ { 95, -450 }, { 95, -440 }, { 100, -450 }, { 0, -200 }, { 0, 0 } }) do
         print("SH", pt[1], pt[2], sampleHeight(pt[1], pt[2]))
     end
     scatterForest(loadSpruceLibrary())
     scatterGrass()
+    scatterFlower()
+    local collisionOptions = {
+        resolution = 10000,
+        maxRecursionDepth = 2
+    }   
+    ruins.build(sampleHeight, collisionOptions)
+end
+
+local accum = 0.0
+function _animate(self, dt)
+    accum = accum + dt
+    if accum > 1.0 then
+        print(engine.performance_metrics())
+        accum = 0.0
+    end
 end

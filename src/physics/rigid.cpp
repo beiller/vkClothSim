@@ -16,6 +16,7 @@
 #include <Jolt/Physics/Collision/Shape/StaticCompoundShape.h>
 #include <Jolt/Physics/Collision/Shape/TaperedCapsuleShape.h>
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
+#include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
 #include <Jolt/Physics/Constraints/PointConstraint.h>
 #include <Jolt/Physics/Constraints/SixDOFConstraint.h>
 #include <Jolt/Physics/Constraints/TwoBodyConstraint.h>
@@ -294,6 +295,22 @@ const JPH::Shape* RigidScene::shape(const entt::registry& reg, entt::entity e) {
         if (!r.Get())
             return nullptr;
         s = r.Get();
+    } else if (const auto* hf = reg.try_get<HeightFieldShape>(e)) {
+        if (hf->sampleCount < 3 || hf->sampleCount > 16384 || hf->scale.x <= 0.0f || hf->scale.y <= 0.0f ||
+            hf->scale.z <= 0.0f)
+            return nullptr;
+        const size_t expected = static_cast<size_t>(hf->sampleCount) * static_cast<size_t>(hf->sampleCount);
+        if (hf->heights.size() != expected)
+            return nullptr;
+        JPH::HeightFieldShapeSettings settings(hf->heights.data(), jVec(hf->offset), jVec(hf->scale),
+                                               static_cast<uint32_t>(hf->sampleCount));
+        settings.mBitsPerSample = 16;
+        const JPH::Shape::ShapeResult r = settings.Create();
+        if (!r.Get()) {
+            std::fprintf(stderr, "3dsim: height field rejected: %s\n", r.GetError().c_str());
+            return nullptr;
+        }
+        s = r.Get();
     }
     if (!s.GetPtr())
         return nullptr;
@@ -327,6 +344,7 @@ void RigidScene::watch(entt::registry& reg) {
     reg.on_destroy<TaperedCapsule>().connect<&RigidScene::onShapeDestroyed>(this);
     reg.on_destroy<SphereShape>().connect<&RigidScene::onShapeDestroyed>(this);
     reg.on_destroy<ConvexHullShape>().connect<&RigidScene::onShapeDestroyed>(this);
+    reg.on_destroy<HeightFieldShape>().connect<&RigidScene::onShapeDestroyed>(this);
 }
 
 void RigidScene::setKinematicPose(entt::entity e, const V3& pos, const Quat& quat, float dt) {
@@ -611,6 +629,14 @@ uint64_t RigidScene::shapeFingerprint(const entt::registry& reg, const std::vect
             mix(&n, sizeof(size_t));
             if (!ch->points.empty())
                 mix(ch->points.data(), n * sizeof(float));
+        } else if (const auto* hf = reg.try_get<HeightFieldShape>(col->shape)) {
+            mix(&hf->sampleCount, sizeof(hf->sampleCount));
+            mix(&hf->offset, sizeof(hf->offset));
+            mix(&hf->scale, sizeof(hf->scale));
+            const size_t n = hf->heights.size();
+            mix(&n, sizeof(size_t));
+            if (!hf->heights.empty())
+                mix(hf->heights.data(), n * sizeof(float));
         }
         const Transform t = reg.try_get<Transform>(c) ? reg.get<Transform>(c) : Transform{};
         mix(&t, sizeof(Transform));

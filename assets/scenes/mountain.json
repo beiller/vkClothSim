@@ -44,25 +44,16 @@
         { "name": "mountain", "script": "scenes/mountain" }
     ],
     "set": {
-        "settings.RenderSettings.renderScale": 2.0
-    },
-    "components": {
-        "RenderSettings": {
-            "fovDeg": 75.0,
-            "fogEnable": 0.0,
-            "fogDensity": 0.0018,
-            "fogAlbedo": [0.55, 0.68, 0.85],
-            "fogG": 0.15,
-            "fogResolutionScale": 2.0,
-            "fogAmbient": 0.15,
-            "fogSunMul": 1.0,
-            "fogLightMul": 1.0,
-            "exposure": 0.75
-        }
+        "settings.RenderSettings.renderScale": 1.0,
+        "settings.RenderSettings.fogEnable": 1,
+        "settings.RenderSettings.fogDensity": 0.015,
+        "settings.RenderSettings.fogG": -0.25,
+        "settings.RenderSettings.fogResolutionScale": 1,
+        "settings.RenderSettings.fogAmbient": 0.15
     },
     "ui": {
         "title": "mountain / summer forest",
-        "hidden": true,
+        "hidden": false,
         "size": [340, 700],
         "pos": [-0.85, 9.5, 42],
         "widgets": [

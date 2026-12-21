@@ -1,6 +1,6 @@
 -- colliders: give a loaded model collision in place, from its own meshes (plain module - it creates shape and
 -- collider entities only, never visuals). Point it at a spawned glTF and every mesh node under it is decomposed
--- into convex hulls (physics.convex_decompose / CoACD) that are dropped where the art actually is.
+-- into convex hulls (physics.convex_decompose / VHACD) that are dropped where the art actually is.
 --
 -- Why the offsets are flattened by hand: physics reads a Collider's own Transform as body-local
 -- (RigidScene::colliderDescs), so it does not walk the Parent chain the way the renderer does. A mesh node buried
@@ -113,13 +113,15 @@ local function meshOf(node)
 end
 
 -- Give every mesh under `root` a collider, attached to a body on root itself. opts:
---   maxHulls (8) / maxVertsPerHull (64) / threshold (0.05) - CoACD knobs, see physics.convex_decompose
+--   maxHulls (8) / maxVertsPerHull (64) / threshold (0.05) - VHACD knobs, see physics.convex_decompose
+--   resolution (100000), fillMode ("flood"/"raycast"/"surface"), shrinkWrap (true),
+--   maxRecursionDepth (10), minEdgeLength (2) - additional VHACD speed/quality controls
 --   mass (0) - >0 makes root a RigidBody carrying the hulls; 0 keeps it a static KinematicBody
 --   layer (1) - collision object layer for the body
 --   filter (nil) - fn(entityName) -> bool, to keep colliders out of e.g. window glass
 --   boxFallback (false) - one AABB box around a mesh that yielded no hulls. Off by default: a box around a hollow
 --     building blocks the inside too, so it is worse than no collider at all. Clean the mesh instead.
---   bboxOnly (false) - skip CoACD and take one AABB box per mesh node. Fast and topology-proof, but it is a solid
+--   bboxOnly (false) - skip VHACD and take one AABB box per mesh node. Fast and topology-proof, but it is a solid
 --     block: fine for rocks and crates, wrong for anything you expect to walk inside.
 --   report (true) - print the summary line
 -- Returns {colliders = n, hulls = n, boxes = n, skipped = {meshName...}, footprint = {minx, maxx, minz, maxz} | nil}.
@@ -140,17 +142,28 @@ function M.add(root, opts)
             local geo = scene.component(meshEnt, "Geometry")
             if p and geo and geo.pos then
                 local s = p.scale
-                -- bboxOnly exists to skip CoACD entirely: it is the slow part (seconds per mesh) and it refuses
-                -- anything that is not a closed shell, so a caller who only wants a rough blocker never waits
+                -- bboxOnly exists to skip VHACD entirely: it is the slow part (seconds per mesh), so a caller who
+                -- only wants a rough blocker never waits for decomposition
                 local hulls = {}
                 if not opts.bboxOnly then
                     -- keyed on the mesh entity plus the knobs that change the answer: instances of one shared mesh
                     -- decompose once, and a second call with different settings cannot reuse the wrong hulls
-                    local key = tostring(meshEnt) .. ":" .. (opts.maxHulls or 8) .. ":" .. (opts.threshold or 0.05)
+                    local key = table.concat({
+                        tostring(meshEnt), opts.maxHulls or 8, opts.maxVertsPerHull or 64, opts.threshold or 0.05,
+                        opts.resolution or 100000, opts.fillMode or "flood", tostring(opts.shrinkWrap ~= false),
+                        opts.maxRecursionDepth or 10, opts.minEdgeLength or 2
+                    }, ":")
                     hulls = hullCache[key]
                     if not hulls then
+                        local decompOpts = {
+                            resolution = opts.resolution,
+                            fillMode = opts.fillMode,
+                            shrinkWrap = opts.shrinkWrap,
+                            maxRecursionDepth = opts.maxRecursionDepth,
+                            minEdgeLength = opts.minEdgeLength
+                        }
                         hulls = physics.convex_decompose(meshEnt, opts.maxHulls or 8, opts.maxVertsPerHull or 64,
-                                                         opts.threshold or 0.05)
+                                                         opts.threshold or 0.05, decompOpts)
                         hullCache[key] = hulls -- empty is cached too: a doomed mesh is not retried per instance
                     end
                 end
@@ -169,8 +182,8 @@ function M.add(root, opts)
                            (hhi[1] - hlo[1]) * 0.5, (hhi[3] - hlo[3]) * 0.5)
                 end
 
-                -- in bboxOnly the box is the whole collider; otherwise it only stands in where CoACD refused the
-                -- mesh, and that case is worth naming rather than quietly shipping a mismatched collider
+                -- in bboxOnly the box is the whole collider; otherwise it only stands in where VHACD failed to
+                -- produce hulls, and that case is worth naming rather than quietly shipping a mismatched collider
                 if opts.bboxOnly or #hulls == 0 then
                     if not opts.bboxOnly then skipped[#skipped + 1] = scene.name(node) or "?" end
                     if opts.bboxOnly or opts.boxFallback then

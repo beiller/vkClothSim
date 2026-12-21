@@ -11,6 +11,7 @@
 #include "vk/vkapp.hpp"
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -636,10 +637,73 @@ static int lScreenRay(lua_State* L) {
     return 1;
 }
 
-/// physics.convex_decompose(mesh: entity|table, maxHulls?: number, maxVertsPerHull?: number, threshold?: number) ->
-/// table | decompose a mesh into convex hulls (CoACD). `mesh` is an entity with Geometry or a raw Geometry field table
-/// {pos, nrm?, uv?, idx}. Returns an array of hulls, each a flat {x,y,z,...} point list ready for
-/// ConvexHullShape.points; falls back to one hull of all vertices on degenerate input.
+template <typename F> void withDecompField(lua_State* L, int table, const char* name, F&& fn) {
+    lua_getfield(L, table, name);
+    if (!lua_isnil(L, -1))
+        fn(L, -1);
+    lua_pop(L, 1);
+}
+
+void readDecompInt(lua_State* L, int table, const char* name, int& out) {
+    withDecompField(L, table, name, [&](lua_State* L, int index) { out = (int)luaL_checknumber(L, index); });
+}
+
+void readDecompFloat(lua_State* L, int table, const char* name, float& out) {
+    withDecompField(L, table, name, [&](lua_State* L, int index) { out = (float)luaL_checknumber(L, index); });
+}
+
+void readDecompUint(lua_State* L, int table, const char* name, uint32_t& out, uint32_t lo, uint32_t hi) {
+    withDecompField(L, table, name, [&](lua_State* L, int index) {
+        const lua_Integer value = luaL_checkinteger(L, index);
+        if (value < (lua_Integer)lo || value > (lua_Integer)hi)
+            luaL_error(L, "physics.convex_decompose: %s must be in [%d, %d]", name, (int)lo, (int)hi);
+        out = (uint32_t)value;
+    });
+}
+
+void readDecompBool(lua_State* L, int table, const char* name, bool& out) {
+    withDecompField(L, table, name, [&](lua_State* L, int index) {
+        if (!lua_isboolean(L, index))
+            luaL_error(L, "physics.convex_decompose: %s must be a boolean", name);
+        out = lua_toboolean(L, index) != 0;
+    });
+}
+
+void readDecompFillMode(lua_State* L, int table, DecompFillMode& out) {
+    withDecompField(L, table, "fillMode", [&](lua_State* L, int index) {
+        const char* mode = luaL_checkstring(L, index);
+        if (std::strcmp(mode, "flood") == 0)
+            out = DecompFillMode::Flood;
+        else if (std::strcmp(mode, "raycast") == 0)
+            out = DecompFillMode::Raycast;
+        else if (std::strcmp(mode, "surface") == 0)
+            out = DecompFillMode::Surface;
+        else
+            luaL_error(L, "physics.convex_decompose: fillMode must be 'flood', 'raycast', or 'surface'");
+    });
+}
+
+void readDecompOptions(lua_State* L, int index, DecompParams& p) {
+    if (!lua_istable(L, index))
+        return;
+    const int table = lua_absindex(L, index);
+    readDecompInt(L, table, "maxHulls", p.maxHulls);
+    readDecompInt(L, table, "maxVertsPerHull", p.maxVertsPerHull);
+    readDecompFloat(L, table, "threshold", p.threshold);
+    readDecompUint(L, table, "resolution", p.resolution, 10000, 10000000);
+    readDecompFillMode(L, table, p.fillMode);
+    readDecompBool(L, table, "shrinkWrap", p.shrinkWrap);
+    readDecompUint(L, table, "maxRecursionDepth", p.maxRecursionDepth, 2, 64);
+    readDecompUint(L, table, "minEdgeLength", p.minEdgeLength, 1, 32);
+}
+
+/// physics.convex_decompose(mesh: entity|table, maxHulls?: number, maxVertsPerHull?: number, threshold?: number, opts?:
+/// table) -> table | decompose a mesh into convex hulls with VHACD. `mesh` is an entity with Geometry or a raw Geometry
+/// field table {pos, nrm?, uv?, idx}. Returns an array of hulls, each a flat {x,y,z,...} point list ready for
+/// ConvexHullShape.points. Options may instead be a table in argument 2. `opts` supports resolution (10000..10000000),
+/// fillMode ("flood", "raycast", "surface"), shrinkWrap, maxRecursionDepth (2..64), and minEdgeLength (1..32).
+/// `threshold` is a normalized volume-error fraction (0.05 = 5%). Falls back to one hull of all vertices on degenerate
+/// input.
 int lConvexDecompose(lua_State* L) {
     Engine& w = SceneScript::sSelf(L)->w();
     Mesh mesh;
@@ -668,12 +732,24 @@ int lConvexDecompose(lua_State* L) {
         }
     }
     DecompParams p;
-    if (!lua_isnoneornil(L, 2))
-        p.maxHulls = (int)luaL_checknumber(L, 2);
-    if (!lua_isnoneornil(L, 3))
-        p.maxVertsPerHull = (int)luaL_checknumber(L, 3);
-    if (!lua_isnoneornil(L, 4))
-        p.threshold = (float)luaL_checknumber(L, 4);
+    const bool optionsAt2 = lua_istable(L, 2);
+    const bool optionsAt5 = lua_istable(L, 5);
+    if (optionsAt2 && optionsAt5)
+        return luaL_error(L, "physics.convex_decompose: specify the options table only once");
+    if (optionsAt2) {
+        if (!lua_isnoneornil(L, 3) || !lua_isnoneornil(L, 4))
+            return luaL_error(L, "physics.convex_decompose: numeric arguments cannot follow an options table");
+        readDecompOptions(L, 2, p);
+    } else {
+        if (!lua_isnoneornil(L, 2))
+            p.maxHulls = (int)luaL_checknumber(L, 2);
+        if (!lua_isnoneornil(L, 3))
+            p.maxVertsPerHull = (int)luaL_checknumber(L, 3);
+        if (!lua_isnoneornil(L, 4))
+            p.threshold = (float)luaL_checknumber(L, 4);
+        if (optionsAt5)
+            readDecompOptions(L, 5, p);
+    }
     const auto hulls = convexDecompose(mesh, p);
     LuaTable arr(L, (int)hulls.size(), 0);
     for (const auto& h : hulls) {

@@ -66,8 +66,7 @@ function _on_ready(self)
     t.check("static body carries the colliders", kb ~= nil and #kb.colliders == r.colliders,
             tostring(kb and #kb.colliders))
 
-    -- bboxOnly: no CoACD at all, one box per mesh node. shack1 is exactly what this mode exists for - single-sided
-    -- baked shells that decomposition will never accept - and it also proves the mode still costs no decomposition
+    -- bboxOnly: no VHACD at all, one box per mesh node. shack1 provides single-sided baked shells for this fallback path
     local okS, shack = pcall(graphics.gltf, "local/adventure1/shack1.glb")
     t.check("shack parsed", okS, tostring(shack))
     if okS then

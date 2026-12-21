@@ -41,6 +41,24 @@ static bool validateConvexHullShape(entt::registry& reg, entt::entity e, std::st
     return true;
 }
 
+static bool validateHeightFieldShape(entt::registry& reg, entt::entity e, std::string& err) {
+    const auto& hf = reg.get<HeightFieldShape>(e);
+    if (hf.sampleCount < 3 || hf.sampleCount > 16384) {
+        err = "HeightFieldShape: sampleCount must be in [3, 16384]";
+        return false;
+    }
+    const size_t expected = static_cast<size_t>(hf.sampleCount) * static_cast<size_t>(hf.sampleCount);
+    if (hf.heights.size() != expected) {
+        err = "HeightFieldShape: heights must contain sampleCount squared values";
+        return false;
+    }
+    if (hf.scale.x <= 0.0f || hf.scale.y <= 0.0f || hf.scale.z <= 0.0f) {
+        err = "HeightFieldShape: scale must be positive";
+        return false;
+    }
+    return true;
+}
+
 static bool validateGeometry(entt::registry& reg, entt::entity e, std::string& err);
 static bool bindSkeleton(entt::registry& reg, entt::entity e, std::string& err);
 static bool animClipAfterWrite(entt::registry& reg, entt::entity e, std::string& err);
@@ -66,6 +84,7 @@ static std::span<const CompReg> comps() {
         CMPV(TaperedCapsule, validateTaperedCapsule),
         CMPV(SphereShape, validateSphereShape),
         CMPV(ConvexHullShape, validateConvexHullShape),
+        CMPV(HeightFieldShape, validateHeightFieldShape),
         CMP(Collider),
         CMP(ControllerInput),
         CMP(MouseInput),

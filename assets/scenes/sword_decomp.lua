@@ -1,9 +1,8 @@
 -- sword_decomp.lua
--- Decompose one concave mesh into convex hulls (CoACD), then spawn N rigid-body prisms that all
+-- Decompose one concave mesh into convex hulls (VHACD), then spawn N rigid-body prisms that all
 -- share one GPU mesh and one set of Jolt shapes. The shared mesh/material/shape entities are
 -- spawned once and referenced by handle from every copy.
--- The mesh is built in code (mesh.extrude) rather than loaded from a glb: art meshes are usually
--- non-manifold, which CoACD rejects, and the collider then matches the drawable for free.
+-- The mesh is built in code (mesh.extrude) so the collision shape matches the drawable without an asset dependency.
 
 local COUNT     = 100
 local START_Y   = 5.0             -- drop height (m)
@@ -51,15 +50,14 @@ function _on_ready(self)
     scene.replace(mat, "Material", { baseColor = { 0.68, 0.71, 0.76 }, roughness = 0.35 })
     local shared = scene.spawn({ prism = { Geometry = drawGeo } })
 
-    -- 2. decompose the raw Geometry table (no entity involved). The flat-shaded drawable is unusable here:
-    -- its duplicated verts break the edge adjacency CoACD walks
+    -- 2. decompose the raw Geometry table (no entity involved); VHACD accepts the indexed triangle soup directly
     local hulls = physics.convex_decompose(colGeo, MAX_HULLS, MAX_VERTS, THRESHOLD)
     print(string.format("SWORD %d hulls from the L prism", #hulls))
     for i, h in ipairs(hulls) do
         print(string.format("SWORD hull %d: %d verts", i, #h / 3))
     end
     if #hulls == 0 then
-        print("SWORD FAIL: no hulls produced (degenerate mesh? see stderr for the CoACD error)")
+        print("SWORD FAIL: no hulls produced (degenerate mesh? see stderr for the VHACD error)")
         return
     end
 
