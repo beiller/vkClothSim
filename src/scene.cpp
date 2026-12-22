@@ -17,6 +17,7 @@
 #include <limits>
 #include <map>
 #include <stdexcept>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -251,6 +252,18 @@ bool createScene(Engine& w, const std::string& path, std::string& err) {
 }
 
 void publishTextures(Engine& w) {
+    std::unordered_set<uint32_t> visibleTextureIds;
+    for (auto [e, rend] : w.reg.view<Renderable>().each()) {
+        if (!rend.visible)
+            continue;
+        const auto* ref = w.reg.try_get<MaterialRef>(e);
+        const auto* mat = ref ? w.reg.try_get<Material>(ref->mat) : nullptr;
+        if (!mat)
+            continue;
+        for (entt::entity t : {mat->tex, mat->texMR, mat->texNormal, mat->texEmissive, mat->texTransmission})
+            if (t != entt::null && w.reg.try_get<Texture>(t))
+                visibleTextureIds.insert(entt::to_integral(t));
+    }
     std::vector<std::pair<entt::entity, entt::entity>> ups;
     const auto isEnvTex = [&w](entt::entity e) {
         for (auto [ee, env] : w.reg.view<Environment>().each())
@@ -260,7 +273,7 @@ void publishTextures(Engine& w) {
     };
     for (auto [e, t] : w.reg.view<Texture>().each()) {
         (void)t;
-        if (isEnvTex(e))
+        if (isEnvTex(e) || !visibleTextureIds.contains(entt::to_integral(e)))
             continue;
         const entt::entity g = w.graphics.uploadTexture(w.reg, e);
         if (g != entt::null)
@@ -268,7 +281,7 @@ void publishTextures(Engine& w) {
     }
     for (auto [e, m] : w.reg.view<Material>().each()) {
         (void)e;
-        for (entt::entity* f : {&m.tex, &m.texMR, &m.texNormal, &m.texEmissive})
+        for (entt::entity* f : {&m.tex, &m.texMR, &m.texNormal, &m.texEmissive, &m.texTransmission})
             for (auto& [t, g] : ups)
                 if (*f == t)
                     *f = g;

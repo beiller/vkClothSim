@@ -11,7 +11,7 @@ if ! cmake --build build -j8 > /tmp/vksim_build.log 2>&1; then
     exit 1
 fi
 
-for bin in dualquat_test view_proj_test anim_test collision_shape_solver_test; do
+for bin in dualquat_test view_proj_test instance_bvh_test anim_test collision_shape_solver_test; do
     if "./build/$bin" > "/tmp/${bin}.log" 2>&1; then
         echo "PASS $bin"
     else

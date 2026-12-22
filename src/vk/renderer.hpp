@@ -5,6 +5,7 @@
 #include "gpu_sim/gpuverts.hpp"
 #include "math.hpp"
 #include "mesh.hpp"
+#include "vk/instance_bvh.hpp"
 #include "vk/ubos.hpp"
 #include "xr/xr_frame.hpp"
 #include <entt/entt.hpp>
@@ -116,7 +117,8 @@ private:
         uint32_t idxCount = 0;
         uint32_t vtxCount = 0;
         bool animated = false;
-        float boundRadius = 0.0f; // furthest vertex from the mesh origin: shadow culling's caster sphere
+        V3 boundCenter{};
+        float boundRadius = 0.0f; // local AABB bounds; instance transforms produce the culling sphere
     };
 
     struct GpuTexture {
@@ -132,13 +134,6 @@ private:
     // GPU memory gets one copy per slot; each slot's descriptor sets are created once and never updated while
     // in flight (per-frame updates touch only the current slot, whose fence was waited on at frame start).
     static constexpr int kRing = 3;
-
-    struct InstanceChunk {
-        uint32_t first = 0;
-        uint32_t count = 0;
-        V3 center{};
-        float radius = 0.0f;
-    };
 
     struct InstancedMesh {
         int geom = -1;
@@ -159,8 +154,7 @@ private:
         bool usesInstancePoses = false;
         bool uniformScale = false;
         std::vector<Mat4> stage;               // scratch: world-composed matrices, one per instance
-        std::vector<InstanceChunk> chunks;
-        std::vector<uint32_t> order;
+        InstanceBVH bvh;
         VkDescriptorSet set[kRing] = {};
         VkDescriptorSet setTrans[kRing] = {};
         int tex[5] = {-2, -2, -2, -2, -2};
@@ -169,6 +163,7 @@ private:
         bool visible = true;
         bool noCull = false;
         V3 wpos{};
+        V3 cullCenter{};
         float boundR = 0.0f; // caster sphere radius in world units; only valid for single-instance items
     };
 
@@ -186,7 +181,14 @@ private:
     void drawVisibleInstances(VkCommandBuffer cmd, VkPipelineLayout pl, InstancedMesh& im, VkDescriptorSet set,
                               Cull&& cull) {
         const GpuMesh& g = m_geoms[(size_t)im.geom];
-        if (im.noCull || im.chunks.empty()) {
+        if (im.noCull) {
+            drawInstance(cmd, pl, g, set, im.instCount);
+            return;
+        }
+        if (im.bvh.nodes.empty()) {
+            if (im.instCount == 1 && !im.usesInstancePoses &&
+                cull(im.cullCenter, im.boundR) == InstanceCullResult::Outside)
+                return;
             drawInstance(cmd, pl, g, set, im.instCount);
             return;
         }
@@ -199,21 +201,14 @@ private:
             drawInstance(cmd, pl, g, set, count, first, false);
             count = 0;
         };
-        // Chunks are contiguous; coalesce adjacent visible ranges so finer culling does not inflate draw count.
-        for (const InstanceChunk& chunk : im.chunks) {
-            const bool visible = cull(chunk.center, chunk.radius);
-            if (visible && (count == 0 || chunk.first == first + count)) {
-                if (count == 0)
-                    first = chunk.first;
-                count += chunk.count;
-            } else {
+        auto emit = [&](uint32_t nextFirst, uint32_t nextCount) {
+            if (count != 0 && nextFirst != first + count)
                 flush();
-                if (visible) {
-                    first = chunk.first;
-                    count = chunk.count;
-                }
-            }
-        }
+            if (count == 0)
+                first = nextFirst;
+            count += nextCount;
+        };
+        im.bvh.visit(cull, emit);
         flush();
     }
     // Shadow passes share one caster loop; the predicate decides whether a bounds sphere is in view.
@@ -222,7 +217,7 @@ private:
     // Compose this draw item's instance matrices (group world transform x each Instances pose; one identity-ish
     // matrix when the entity has no Instances) and upload them to the current ring slot. Cheap when nothing changed:
     // the internal pose revision and group transform are compared, and each ring slot remembers its own version.
-    static void rebuildInstanceChunks(InstancedMesh& im, float meshRadius);
+    static void rebuildInstanceBVH(InstancedMesh& im, const GpuMesh& mesh);
     void uploadInstanceMatrices(InstancedMesh& im);
     void writeInstances(int inst, const Mat4& groupWorld, const Instances* insts);
     void queueFreeInst(int inst);
@@ -235,7 +230,7 @@ private:
     void rebuildTonemapSet(VkApp& app);
     void releaseEnv();
     void updateFrustum(const CameraView& cv);
-    bool sphereInFrustum(const V3& center, float radius) const;
+    InstanceCullResult cullSphereFrustum(const V3& center, float radius) const;
     void writeViewUbo(const CameraView& cv, float envIntensity, VkExtent2D ext, float sssCurvScale);
     void writeLights(const entt::registry& reg);
     void prepBuffers(entt::registry& reg);

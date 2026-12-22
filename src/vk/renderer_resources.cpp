@@ -11,7 +11,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <numeric>
 #include <vector>
 
 namespace {
@@ -243,8 +242,16 @@ int Renderer::addMesh(const Mesh& mesh) {
     GpuMesh g;
     g.vtxCount = n;
     g.idxCount = (uint32_t)mesh.indices.size();
-    for (size_t v = 0; v + 2 < mesh.pos.size(); v += 3)
-        g.boundRadius = std::max(g.boundRadius, glm::length(V3{mesh.pos[v], mesh.pos[v + 1], mesh.pos[v + 2]}));
+    if (n > 0) {
+        V3 lo{mesh.pos[0], mesh.pos[1], mesh.pos[2]}, hi = lo;
+        for (size_t v = 3; v + 2 < mesh.pos.size(); v += 3) {
+            const V3 p{mesh.pos[v], mesh.pos[v + 1], mesh.pos[v + 2]};
+            lo = glm::min(lo, p);
+            hi = glm::max(hi, p);
+        }
+        g.boundCenter = (lo + hi) * 0.5f;
+        g.boundRadius = glm::length(hi - g.boundCenter);
+    }
     g.animated = !mesh.joints.empty() || !mesh.weights.empty() || !mesh.shapes.empty();
     // TRANSFER bits: soft bodies copy pos→posPrev (render interpolation) at each tick start
     vkMakeBufferDev(m_dev, m_pdev, g.pos, g.posMem, attrSize,
@@ -539,93 +546,31 @@ int Renderer::textureFor(entt::entity e, entt::registry& reg) {
 }
 
 
-void Renderer::rebuildInstanceChunks(InstancedMesh& im, float meshRadius) {
+void Renderer::rebuildInstanceBVH(InstancedMesh& im, const GpuMesh& mesh) {
     const auto n = (uint32_t)im.stage.size();
-    im.chunks.clear();
-    im.order.clear();
-    if (n == 0)
-        return;
-
-    auto scale = [](const Mat4& m) {
-        return std::max({glm::length(glm::vec3(m[0])), glm::length(glm::vec3(m[1])), glm::length(glm::vec3(m[2]))});
-    };
-    auto expand = [&](const Mat4& m, V3& lo, V3& hi) {
-        const V3 center = V3(m[3]);
-        const float radius = meshRadius * scale(m);
-        lo = glm::min(lo, center - V3(radius));
-        hi = glm::max(hi, center + V3(radius));
-    };
-    auto appendChunk = [&](uint32_t first, uint32_t count) {
-        InstanceChunk chunk;
-        chunk.first = first;
-        chunk.count = count;
-        const Mat4& firstMatrix = im.order.empty() ? im.stage[first] : im.stage[im.order[first]];
-        const V3 center = V3(firstMatrix[3]);
-        const float radius = meshRadius * scale(firstMatrix);
-        V3 lo = center - V3(radius), hi = center + V3(radius);
-        for (uint32_t i = 1; i < count; ++i) {
-            const uint32_t index = im.order.empty() ? first + i : im.order[first + i];
-            expand(im.stage[index], lo, hi);
-        }
-        chunk.center = (lo + hi) * 0.5f;
-        chunk.radius = glm::length(hi - chunk.center);
-        im.chunks.push_back(chunk);
-    };
-
-    V3 lo = V3(im.stage[0][3]), hi = lo;
-    for (uint32_t i = 1; i < n; ++i) {
-        const V3 center = V3(im.stage[i][3]);
-        lo = glm::min(lo, center);
-        hi = glm::max(hi, center);
-    }
-    const V3 extent = hi - lo;
-    auto quantize = [](float value, float low, float size) {
-        if (size <= 1e-6f)
-            return 0u;
-        const float t = std::clamp((value - low) / size, 0.0f, 1.0f);
-        return (uint32_t)(t * 1023.0f);
-    };
-    auto morton = [](uint32_t x, uint32_t y, uint32_t z) {
-        uint64_t code = 0;
-        for (uint32_t bit = 0; bit < 10; ++bit) {
-            code |= (uint64_t)((x >> bit) & 1u) << (bit * 3);
-            code |= (uint64_t)((y >> bit) & 1u) << (bit * 3 + 1);
-            code |= (uint64_t)((z >> bit) & 1u) << (bit * 3 + 2);
-        }
-        return code;
-    };
-    std::vector<uint64_t> keys(n);
+    std::vector<V3> centers(n);
+    std::vector<float> radii(n);
     for (uint32_t i = 0; i < n; ++i) {
-        const V3 center = V3(im.stage[i][3]);
-        keys[i] = morton(quantize(center.x, lo.x, extent.x), quantize(center.y, lo.y, extent.y),
-                         quantize(center.z, lo.z, extent.z));
+        const Mat4& matrix = im.stage[i];
+        const float scale = std::max({glm::length(glm::vec3(matrix[0])), glm::length(glm::vec3(matrix[1])),
+                                      glm::length(glm::vec3(matrix[2]))});
+        centers[i] = V3(matrix * V4(mesh.boundCenter, 1.0f));
+        radii[i] = mesh.boundRadius * scale;
     }
-    im.order.resize(n);
-    std::iota(im.order.begin(), im.order.end(), 0u);
-    std::sort(im.order.begin(), im.order.end(), [&](uint32_t a, uint32_t b) {
-        if (keys[a] != keys[b])
-            return keys[a] < keys[b];
-        return a < b;
-    });
-
-    // Small scatters get several independent bounds without creating tiny draws; large scatters keep bounded draw counts.
-    const uint32_t chunkSize =
-        n <= 1024 ? std::clamp(n / 8, 16u, 128u) : std::clamp((n + 63) / 64, 1024u, 8192u);
-    for (uint32_t first = 0; first < n; first += chunkSize)
-        appendChunk(first, std::min(chunkSize, n - first));
+    im.bvh.build(centers, radii);
 }
 
 void Renderer::uploadInstanceMatrices(InstancedMesh& im) {
     const VkDeviceSize bytes = (VkDeviceSize)im.stage.size() * sizeof(Mat4);
-    if (im.order.empty()) {
+    if (im.bvh.order.empty()) {
         vkWriteBuffer(m_dev, im.instMem[m_slot], im.stage.data(), bytes);
         return;
     }
     void* p = nullptr;
     VK(vkMapMemory(m_dev, im.instMem[m_slot], 0, bytes, 0, &p));
     auto* dst = static_cast<char*>(p);
-    for (size_t i = 0; i < im.order.size(); ++i)
-        std::memcpy(dst + i * sizeof(Mat4), &im.stage[im.order[i]], sizeof(Mat4));
+    for (size_t i = 0; i < im.bvh.order.size(); ++i)
+        std::memcpy(dst + i * sizeof(Mat4), &im.stage[im.bvh.order[i]], sizeof(Mat4));
     vkUnmapMemory(m_dev, im.instMem[m_slot]);
 }
 
@@ -664,13 +609,13 @@ void Renderer::writeInstances(int instId, const Mat4& groupWorld, const Instance
         im.poseVer++;
     }
 
-    const bool useChunks = insts && n > 1 && !im.noCull;
-    if (useChunks && (!same || im.chunks.empty())) {
-        rebuildInstanceChunks(im, m_geoms[(size_t)im.geom].boundRadius);
+    const bool useBVH = insts && n > 1 && !im.noCull;
+    if (useBVH && (!same || im.bvh.nodes.empty())) {
+        rebuildInstanceBVH(im, m_geoms[(size_t)im.geom]);
         ++im.poseVer;
-    } else if (!useChunks && (!im.chunks.empty() || !im.order.empty())) {
-        im.chunks.clear();
-        im.order.clear();
+    } else if (!useBVH && (!im.bvh.nodes.empty() || !im.bvh.order.empty())) {
+        im.bvh.nodes.clear();
+        im.bvh.order.clear();
         ++im.poseVer;
     }
 

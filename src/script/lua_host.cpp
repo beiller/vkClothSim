@@ -112,6 +112,8 @@ void SceneScript::init(Engine& w) {
     L = luaL_newstate();
     lua_atpanic(L, scenePanic);
     luaL_openlibs(L);
+    // Start collection at the live-heap threshold with small steps instead of letting the heap double.
+    lua_gc(L, LUA_GCINC, 100, 100, 13);
     if (luaL_loadbuffer(L, "return _ENV", 11, "env") == LUA_OK) {
         lua_pcall(L, 0, 1, 0);
         if (lua_istable(L, -1))

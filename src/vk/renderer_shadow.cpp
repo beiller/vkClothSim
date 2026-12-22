@@ -56,8 +56,8 @@ template <typename Cull> void Renderer::drawShadowCasters(VkCommandBuffer cmd, c
         InstancedMesh& im = m_insts[(size_t)inst];
         if (im.alphaMode == 2 || im.refraction > 0.0f)
             continue;
-        if (im.chunks.empty()) {
-            if (im.instCount == 1 && !cull(im.wpos, im.boundR))
+        if (im.bvh.nodes.empty()) {
+            if (im.instCount == 1 && cull(im.cullCenter, im.boundR) == InstanceCullResult::Outside)
                 continue;
             drawInstance(cmd, m_shadowPl, m_geoms[(size_t)im.geom], im.set[m_slot], im.instCount);
             continue;
@@ -215,7 +215,9 @@ void Renderer::renderShadowCubes(VkCommandBuffer cmd, const entt::registry& reg)
             vkCmdPushConstants(cmd, m_shadowPl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                                sizeof(Pc), &pc);
             drawShadowCasters(cmd, reg, [&](const V3& center, float radius) {
-                return faceSeesSphere(center, radius, L.pos, L.farP, kCubeFaces[f]);
+                return faceSeesSphere(center, radius, L.pos, L.farP, kCubeFaces[f])
+                           ? InstanceCullResult::Partial
+                           : InstanceCullResult::Outside;
             });
             vkCmdEndRenderPass(cmd);
         }
@@ -366,7 +368,9 @@ void Renderer::renderSunCascades(VkCommandBuffer cmd, const entt::registry& reg,
                            &pc);
         const float farD = caster + 2.0f * fitRadius + 1.0f;
         drawShadowCasters(cmd, reg, [&](const V3& center, float radius) {
-            return cascadeSeesSphere(center, radius, eye, sx, sy, L, fitRadius, farD);
+            return cascadeSeesSphere(center, radius, eye, sx, sy, L, fitRadius, farD)
+                       ? InstanceCullResult::Partial
+                       : InstanceCullResult::Outside;
         });
         vkCmdEndRenderPass(cmd);
     }

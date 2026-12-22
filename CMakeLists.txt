@@ -190,6 +190,7 @@ add_library(3dsim_graphics STATIC
     src/vk/vkapp_swapchain.cpp
     src/vk/renderer.cpp
     src/vk/renderer_resources.cpp
+    src/vk/instance_bvh.cpp
     src/vk/renderer_post.cpp
     src/vk/renderer_vr.cpp
     src/vk/renderer_env.cpp
@@ -240,6 +241,10 @@ target_include_directories(dualquat_test PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE
 add_executable(view_proj_test tests/view_proj_test.cpp)
 target_compile_features(view_proj_test PRIVATE cxx_std_23)
 target_include_directories(view_proj_test PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/core ${CMAKE_SOURCE_DIR}/lib/glm)
+
+add_executable(instance_bvh_test tests/instance_bvh_test.cpp src/vk/instance_bvh.cpp)
+target_compile_features(instance_bvh_test PRIVATE cxx_std_23)
+target_include_directories(instance_bvh_test PRIVATE ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/core ${CMAKE_SOURCE_DIR}/lib/glm)
 
 add_executable(anim_test tests/anim_test.cpp src/core/url.cpp src/core/components.cpp)
 target_compile_features(anim_test PRIVATE cxx_std_23)

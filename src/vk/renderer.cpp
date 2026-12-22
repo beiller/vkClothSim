@@ -219,13 +219,16 @@ void Renderer::updateFrustum(const CameraView& cv) {
     plane(5, up - cv.tanD * forward, cv.pos);
 }
 
-bool Renderer::sphereInFrustum(const V3& center, float radius) const {
+InstanceCullResult Renderer::cullSphereFrustum(const V3& center, float radius) const {
+    bool partial = false;
     for (int i = 0; i < 6; ++i) {
         const float distance = glm::dot(m_frustumNormal[i], center) + m_frustumDistance[i];
-        if (distance + radius * glm::length(m_frustumNormal[i]) < 0.0f)
-            return false;
+        const float scaledRadius = radius * glm::length(m_frustumNormal[i]);
+        if (distance + scaledRadius < 0.0f)
+            return InstanceCullResult::Outside;
+        partial = partial || distance - scaledRadius < 0.0f;
     }
-    return true;
+    return partial ? InstanceCullResult::Partial : InstanceCullResult::Inside;
 }
 
 void Renderer::writeViewUbo(const CameraView& cv, float envIntensity, VkExtent2D ext, float sssCurvScale) {
@@ -288,12 +291,14 @@ void Renderer::prepBuffers(entt::registry& reg) {
                 uvRotation = mat->uvRotation;
                 const entt::entity slots[kTexChannels] = {mat->tex, mat->texMR, mat->texNormal, mat->texEmissive,
                                                           mat->texTransmission};
-                for (int c = 0; c < kTexChannels; ++c)
-                    setTexture(inst, c, textureFor(slots[c], reg));
+                if (rend.visible)
+                    for (int c = 0; c < kTexChannels; ++c)
+                        setTexture(inst, c, textureFor(slots[c], reg));
             }
         Mat4 model = Mat4(1.0f);
         const bool isSoft = reg.try_get<SoftBodyData>(e) != nullptr;
-        im.noCull = isSoft || alphaMode == 2 || refraction > 0.0f || m_geoms[(size_t)im.geom].animated;
+        const GpuMesh& geom = m_geoms[(size_t)im.geom];
+        im.noCull = isSoft || alphaMode == 2 || refraction > 0.0f || geom.animated;
         if (const auto* wt = reg.try_get<WorldTransform>(e)) {
             im.wpos = wt->pos;
             // soft-body vertices are simulated in world space: their WorldTransform is the pin anchor, not a render
@@ -308,7 +313,8 @@ void Renderer::prepBuffers(entt::registry& reg) {
         // anchor, so their mesh bounds say nothing about where they are: keep them always-drawn.
         const float scMax = std::max(
             {glm::length(glm::vec3(model[0])), glm::length(glm::vec3(model[1])), glm::length(glm::vec3(model[2]))});
-        im.boundR = isSoft ? 1e9f : m_geoms[(size_t)im.geom].boundRadius * scMax;
+        im.cullCenter = isSoft ? im.wpos : V3(model * V4(geom.boundCenter, 1.0f));
+        im.boundR = isSoft ? 1e9f : geom.boundRadius * scMax;
         writeInstances(inst, model, reg.try_get<Instances>(e));
         if (ssssWeight.x > 0.0f || ssssWeight.y > 0.0f || ssssWeight.z > 0.0f)
             m_hasSss = true;
@@ -357,7 +363,7 @@ void Renderer::renderOpaquePass(VkCommandBuffer cmd, VkApp& app, const float bg[
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipe);
     setPassId(cmd, m_pl, 0.0f);
     auto cull = [this](const V3& center, float radius) {
-        return sphereInFrustum(center, radius);
+        return cullSphereFrustum(center, radius);
     };
     for (auto& im : m_insts) {
         if (!im.visible || im.dead || im.alphaMode == 2 || im.refraction > 0.0f)
@@ -395,7 +401,7 @@ void Renderer::renderTransparentPass(VkCommandBuffer cmd, VkApp& app, const V3& 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_pipeBlend);
     setPassId(cmd, m_pl, passId);
     auto cull = [this](const V3& center, float radius) {
-        return sphereInFrustum(center, radius);
+        return cullSphereFrustum(center, radius);
     };
     for (int i : trans) {
         auto& im = m_insts[i];
