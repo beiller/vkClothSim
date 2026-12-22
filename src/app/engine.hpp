@@ -72,6 +72,7 @@ struct Engine {
     bool showDemo = false;
     int uiSeq = 0;
     bool xrSession = false;
+    bool legacyEntities = false;
     std::string pendingScene;
     std::string scenePath;
     std::string loadError;

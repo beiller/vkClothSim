@@ -69,7 +69,7 @@ function _on_ready(self)
     local sharedHulls = scene.spawn(hullTbl)
 
     -- 4. copies: one node per prism (body + renderable), collider nodes as siblings;
-    -- cross-copy references use the integer handles from the returned maps. Positions are a
+    -- cross-copy references use the entity handles from the returned maps. Positions are a
     -- fibonacci sphere -> the prisms bundle into a ball around (0, START_Y, 0)
     local R = 1.8  -- ball radius (m)
     local golden = math.pi * (3 - math.sqrt(5))

@@ -28,7 +28,7 @@ end
 -- the first widget of `comp` whose Bind url is `url` (nil when none)
 local function findWidget(comp, url)
     for _, e in ipairs(scene.find_components(comp)) do
-        local b = scene.component(e, "Bind")
+        local b = e:get_component("Bind")
         if b and b.url == url then
             return e
         end
@@ -38,7 +38,7 @@ end
 
 local function hasSection(label)
     for _, e in ipairs(scene.find_components("UISection")) do
-        if scene.component(e, "UISection").label == label then
+        if e:get_component("UISection").label == label then
             return true
         end
     end
@@ -76,22 +76,22 @@ function _on_ready(self)
     -- read-write value widgets carry a Bind with dir Both (0)
     local mass = findWidget("UISliderF", "rb.RigidBody.mass")
     t.check("mass slider exists", mass ~= nil)
-    if mass then t.eq("mass slider dir Both", scene.component(mass, "Bind").dir, 0) end
+    if mass then t.eq("mass slider dir Both", mass:get_component("Bind").dir, 0) end
     local fov = findWidget("UISliderF", "cam.Camera.fovDeg")
     t.check("fov slider exists", fov ~= nil)
     local act = findWidget("UICheckbox", "cam.Camera.active")
     t.check("active checkbox exists", act ~= nil)
-    if act then t.eq("active dir Both", scene.component(act, "Bind").dir, 0) end
+    if act then t.eq("active dir Both", act:get_component("Bind").dir, 0) end
 
     -- array/ref fields are read-only text with a Bind dir Read (1)
     local col = findWidget("UIText", "rb.RigidBody.colliders")
     t.check("colliders read-only text exists", col ~= nil)
-    if col then t.eq("colliders dir Read", scene.component(col, "Bind").dir, 1) end
+    if col then t.eq("colliders dir Read", col:get_component("Bind").dir, 1) end
 
     -- the global settings are editable too (the exposure widget that was missing)
     local exp = findWidget("UISliderF", "settings.RenderSettings.exposure")
     t.check("exposure slider exists", exp ~= nil)
-    if exp then t.eq("exposure dir Both", scene.component(exp, "Bind").dir, 0) end
+    if exp then t.eq("exposure dir Both", exp:get_component("Bind").dir, 0) end
 
     t.done()
 end

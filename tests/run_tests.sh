@@ -48,7 +48,9 @@ for spec in \
     "view_check|5" \
     "button_url|5" \
     "widget_roundtrip|5" \
-    "editor_check|5"
+    "editor_check|5" \
+    "entity_api|10" \
+    "entity_anim|80"
 do
     name=${spec%%|*}
     frames=${spec##*|}

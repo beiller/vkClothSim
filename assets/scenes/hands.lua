@@ -96,7 +96,7 @@ local function setHand(side, g, hz)
             if lim then -- clamp to the joint limits: Jolt mis-clamps targets far out of range
                 a = math.max(-math.deg(lim[2]), math.min(-math.deg(lim[1]), a))
             end
-            local j = scene.component(w, "SixDofJoint")
+            local j = w:get_component("SixDofJoint")
             j.motorTargetQuat = math.qaxis(t[1], math.rad(a))
             j.motorFreq = { hz, hz, hz }
         end

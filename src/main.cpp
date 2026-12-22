@@ -116,6 +116,7 @@ int main(int argc, char** argv) {
         winH = engineOptions().height;
     }
     bool wantNoVr = false, noGraphics = false, headless = false, noInterp = false, syncSubmit = false;
+    bool legacyEntities = false;
     int maxFrames = -1;
     int shotFrame = -1;
     std::string shotPath;
@@ -147,6 +148,8 @@ int main(int argc, char** argv) {
             noInterp = true; // render the latest tick state directly: no interpolation latency
         else if (std::strcmp(argv[i], "--sync") == 0)
             syncSubmit = true; // legacy blocking GPU submit (bisection for the async pipeline, FRAME_PACING.md p6)
+        else if (std::strcmp(argv[i], "--legacy-entities") == 0)
+            legacyEntities = true;
         else if (std::strcmp(argv[i], "--scene") == 0)
             scenePath = argv[++i];
         else if (std::strcmp(argv[i], "--scenes-dir") == 0) {
@@ -173,6 +176,7 @@ int main(int argc, char** argv) {
         return 1;
 
     Engine engine;
+    engine.legacyEntities = legacyEntities;
     engine.app = noGraphics ? nullptr : &app;
     engine.hasDevice = !noGraphics;
     engine.hasWindow = !noGraphics && !headless;
@@ -219,8 +223,9 @@ int main(int argc, char** argv) {
     else if (headless)
         std::printf("3dsim: headless GPU compute (no window) | physics + soft/skin | --frames N to exit\n");
     else
-        std::printf("3dsim: vulkan+imgui | GPU soft-body sim | startup scene select (or --scene file.json) | "
-                    "VR auto-detected, --no-vr for plain window | esc/close to quit\n");
+        std::printf(
+            "3dsim: vulkan+imgui | GPU soft-body sim | startup scene select (or --scene file.json) | "
+            "VR auto-detected, --no-vr for plain window | --legacy-entities for integer Lua IDs | esc/close to quit\n");
 
     const std::string kMenuPath = scenesDir() + "/menu.json";
     int rc = 0;

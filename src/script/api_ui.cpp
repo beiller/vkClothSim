@@ -25,7 +25,8 @@ int lUiSeq(lua_State* L) {
 /// ui.fire_button(url: string) | call the function named by a "name.LuaScript.fn" URL - the headless stand-in for a
 /// button click or widget change (used by tests). The URL may carry one literal argument, "name.LuaScript.fn(3)" or
 /// "fn(kind)": it arrives as the first parameter, ahead of the widget entity, so a grid of N buttons needs one
-/// function rather than N wrappers that only say which cell was pressed.
+/// function rather than N wrappers that only say which cell was pressed. The widget entity is a handle; it is nil for
+/// ui.fire_button, without changing the callback's argument positions.
 int lFireButton(lua_State* L) {
     SceneScript::sSelf(L)->callUrl(luaL_checkstring(L, 1), entt::null);
     return 0;

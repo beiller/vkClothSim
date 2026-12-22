@@ -22,6 +22,7 @@ ARG_PATTERNS = [
     (r"luaL_checkinteger\s*\(\s*L\s*,\s*(\d+)\s*\)", "int"),
     (r"luaL_optinteger\s*\(\s*L\s*,\s*(\d+)\s*,", "int?"),
     (r"luaReadEnt\s*\(\s*L\s*,\s*(\d+)\s*\)", "entity"),
+    (r"luaReadEntRaw\s*\(\s*L\s*,\s*(\d+)\s*\)", "entity"),
     (r"entityOrName\s*\(\s*w\s*,\s*L\s*,\s*(\d+)\s*\)", "entity|string"),
     (r"luaReadV3\s*\(\s*L\s*,\s*(\d+)(?:\s*,[^)]*)?\)", "vec3"),
     (r"luaReadQuat\s*\(\s*L\s*,\s*(\d+)\s*\)", "quat"),
@@ -35,6 +36,7 @@ RET_PATTERNS = [
     (r"lua_createtable\s*\(", "table"),
     (r"lua_newtable\s*\(", "table"),
     (r"luaPushEnt\s*\(", "entity"),
+    (r"luaPushEntityHandle\s*\(", "entity"),
     (r"lua_pushinteger\s*\(", "int"),
     (r"lua_pushnumber\s*\(", "number"),
     (r"lua_pushboolean\s*\(", "bool"),
@@ -138,6 +140,16 @@ def parse_registrations(files):
     return regs, lambdas
 
 
+def parse_entity_methods(files):
+    """[(method name, handler symbol)] registered on the 3dsim.Entity metatable."""
+    methods = []
+    for f in files:
+        text = f.read_text()
+        for m in re.finditer(r'registerMethod\s*\(\s*L\s*,\s*"([^"]+)"\s*,\s*(l[A-Z]\w*)\s*\)', text):
+            methods.append((m.group(1), m.group(2)))
+    return methods
+
+
 def comment_above(lines, pos):
     """contiguous /// or // comment lines directly above the position `pos` (list, top to bottom)"""
     line_no = sum(1 for _ in text_iter_up_to(lines, pos))
@@ -224,6 +236,7 @@ def infer_ret(body: str) -> str:
 # /// <table>.<name>(args) -> ret | description   (the -> ret part is optional)
 # The separator is a spaced pipe " | "; return types may contain bare pipes ("table|nil").
 ANN_RE = re.compile(r"^(\w+)\.([\w]+)\(([^)]*)\)(?:\s*->\s*(.+?))?\s+\|\s+(.*)$")
+ENTITY_ANN_RE = re.compile(r"^entity-method\s+e:(\w+)\(([^)]*)\)(?:\s*->\s*(.+?))?\s+\|\s+(.*)$")
 
 # /// script-hook _name(args) | description   and   /// script-instance | description
 HOOK_RE = re.compile(r"^script-hook\s+(_\w+)\(([^)]*)\)\s*\|\s*(.+)$")
@@ -332,6 +345,7 @@ def main():
     files = sorted(SCRIPT_DIR.glob("api_*.cpp"))
     handlers = parse_handlers(files)
     regs, lambdas = parse_registrations(files)
+    entity_methods = parse_entity_methods(files)
     tables = parse_tables(SCRIPT_DIR / "lua_host.cpp")  # keys: 'Components', 'Math', ...
 
     order = ["scene", "math", "graphics", "physics", "soft", "ui", "engine", "input"]
@@ -392,6 +406,32 @@ def main():
             lines.append("")
         total += len(fns)
 
+    lines.append("## entity handles")
+    lines.append("")
+    lines.append("_Full `3dsim.Entity` userdata. Handles are non-owning, read-only, interned per Lua state; `.id` is the full integer identity. Existing scene functions also accept legacy integer IDs._")
+    lines.append("")
+    for name, sym in entity_methods:
+        doc, body, ann_lines = handlers.get(sym, ("", "", []))
+        desc, example = split_ann(ann_lines)
+        match = ENTITY_ANN_RE.match(desc) if desc else None
+        if not match or match.group(1) != name:
+            print(f"WARNING: bad or missing entity-method annotation for e:{name}: {desc}", file=sys.stderr)
+            undocumented.append(f"entity.{name}")
+            args, ret, adesc = "", None, doc
+        else:
+            _, args, ret, adesc = match.groups()
+            args, ret, adesc = args.strip(), (ret or "").strip() or None, adesc.strip()
+        sig = f"e:{name}({args})"
+        if ret:
+            sig += f" -> {ret}"
+        lines.append(f"### `{sig}`")
+        lines.append("")
+        lines.append(adesc if adesc else "_no description_")
+        if example:
+            lines += ["", "```lua"] + example + ["```"]
+        lines.append("")
+    total += len(entity_methods)
+
     # emplace-able components: schema straight from reflect.hpp (single source of truth)
     comps = parse_components(ROOT / "src" / "core" / "reflect.hpp")
     if comps:
@@ -443,8 +483,10 @@ def main():
     out.parent.mkdir(exist_ok=True)
     out.write_text("\n".join(lines))
     per = {t: sum(1 for fn, e in regs.items() if tables.get(fn.removeprefix("luaRegister")) == t for _ in e) for t in order}
+    per["entity"] = len(entity_methods)
     print(f"wrote {out} ({total} functions): " + ", ".join(f"{k}={v}" for k, v in per.items()))
     missing = [s for fns in regs.values() for _, s in fns if not s.startswith("__lambda_") and s not in handlers]
+    missing += [s for _, s in entity_methods if s not in handlers]
     if missing:
         print(f"WARNING: no handler definition found for: {sorted(set(missing))}", file=sys.stderr)
         return 1

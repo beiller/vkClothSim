@@ -19,7 +19,7 @@ function _physics(self, dt)
     if not kbH then
         kbH = scene.get_entity("keyboard")
     end
-    local t = scene.component(camH, "Transform")
+    local t = camH:get_component("Transform")
     local pos, q = t.pos, t.quat
     local fwd = math.qrot(q, {0, 0, -1})
     local rgt = math.qrot(q, {1, 0, 0})

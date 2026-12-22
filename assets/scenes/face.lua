@@ -92,7 +92,7 @@ function createFaceRig(ch, prefix, boneEnt, limits, materials)
     kLimits = limits or {}
     local skelEnt = scene.find_components("Skeleton", ch)[1]
     assert(skelEnt, "face: no skeleton under the character root")
-    local skel = scene.component(skelEnt, "Skeleton")
+    local skel = skelEnt:get_component("Skeleton")
 
     -- 1. jaw: one body + weld (its parent 'head' resolves against boneEnt). Mass is raised
     -- well above the feature-bone default: the tongue chain totals ~60g and was outweighing
@@ -147,7 +147,7 @@ function createFaceRig(ch, prefix, boneEnt, limits, materials)
     -- so a sustained shove can't detach a feature; at rest u=0=target, so no jitter.
     local kFeatureTrans = 0.004 -- +/-4mm elastic travel per axis
     for _, w in pairs(faceData.jointsBy) do
-        local jw = scene.component(w, "SixDofJoint")
+        local jw = w:get_component("SixDofJoint")
         jw.limTransMin = { -kFeatureTrans, -kFeatureTrans, -kFeatureTrans }
         jw.limTransMax = { kFeatureTrans, kFeatureTrans, kFeatureTrans }
         jw.motorState = { 2, 2, 2, 2, 2, 2 }
@@ -167,7 +167,7 @@ function createFaceRig(ch, prefix, boneEnt, limits, materials)
     -- pure-x axis, returns to rest). Whether the original twist-axis drive would have tracked
     -- once un-jammed was never retested — the remap stays as the known-good setup.
     do
-        local jw = scene.component(jointsByName["lowerJaw"], "SixDofJoint")
+        local jw = jointsByName["lowerJaw"]:get_component("SixDofJoint")
         local lim = kLimits["lowerJaw"]
         jw.axisQuat = math.qmul(jw.axisQuat, math.qaxis({ 0, 0, 1 }, -math.rad(90)))
         if lim then
@@ -220,7 +220,7 @@ function createFaceRig(ch, prefix, boneEnt, limits, materials)
             -- translation position motor (motorState index 2) so the slide is held at rest and
             -- returned when inOut=0. rigid.cpp sign-flips motorTargetPos like motorTargetQuat;
             -- kSignSlide calibrates the direction against the tongueDemo probe.
-            local jw = scene.component(tongueJoints[name], "SixDofJoint")
+            local jw = tongueJoints[name]:get_component("SixDofJoint")
             jw.limTransMin = { 0, 0, -kTongueSlideIn }
             jw.limTransMax = { 0, 0, kTongueSlideOut }
             jw.motorState = { 0, 0, 2, 2, 2, 2 }
@@ -299,7 +299,7 @@ local function setJaw(g, hz)
     if lim then -- clamp to the joint limits: Jolt mis-clamps targets far out of range
         a = math.max(-math.deg(lim[2]), math.min(-math.deg(lim[1]), a))
     end
-    local j = scene.component(w, "SixDofJoint")
+    local j = w:get_component("SixDofJoint")
     j.motorTargetQuat = math.qaxis(kJawAxis, math.rad(a))
     -- jawHz drives ONLY the open/close hinge: after the frame remap the hinge is CS-Y and
     -- rigid.cpp maps rotation motors X/Y/Z to motorFreq.x/y/z (mf[i % 3] for i=3..5), so the
@@ -362,7 +362,7 @@ local function setTongue(inOut, upDown, leftRight, twist)
             local q = math.qmul(math.qmul(math.qaxis({ 1, 0, 0 }, math.rad(pitch)),
                                           math.qaxis({ 0, 1, 0 }, math.rad(yaw))),
                                 math.qaxis({ 0, 0, 1 }, math.rad(roll)))
-            local j = scene.component(w, "SixDofJoint")
+            local j = w:get_component("SixDofJoint")
             j.motorTargetQuat = q
             -- in/out: telescopic slide along each joint's CS-Z (bone axis); piecewise magnitude
             -- matches the asymmetric limits (open 16mm/joint, retract 4mm/joint) so every joint

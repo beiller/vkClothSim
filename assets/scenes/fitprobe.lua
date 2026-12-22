@@ -7,7 +7,7 @@ function _on_ready(self)
     local gltfName = "hashimoto_demon"
     graphics.gltf(ch, "local/" .. gltfName .. ".glb")
     local skelEnt = scene.find_components("Skeleton", ch)[1]
-    local skel = scene.component(skelEnt, "Skeleton")
+    local skel = skelEnt:get_component("Skeleton")
     local clouds = rag.boneClouds(skel, 0.3, nil)
     local idxByName = {}
     for i, n in ipairs(skel.boneNames) do idxByName[n] = i end

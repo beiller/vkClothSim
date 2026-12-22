@@ -1,0 +1,6 @@
+{
+    "name": "entity api check",
+    "objects": [
+        { "name": "probe", "script": "entity_api" }
+    ]
+}

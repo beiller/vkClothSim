@@ -90,7 +90,7 @@ function _on_ready(self)
     -- skeleton-ancestor walk only works while the original hierarchy is intact
     local skelEnt = scene.find_components("Skeleton", ch)[1]
     assert(skelEnt, "caps_fit: no skeleton under 'char'")
-    local skel = scene.component(skelEnt, "Skeleton")
+    local skel = skelEnt:get_component("Skeleton")
     kLimits = loadLimits({ "assets/local/genesis8_bone_limits.json", "local/genesis8_bone_limits.json" }, "caps_fit")
     local kFits = rag.buildFits(skel, kBones, meshMaterialsCollisionShapes, { tag = "caps_fit", weightThreshold = kWeightThreshold,
                                                radiusScale = kRadiusScale, fitOptions = kFitOptions })
@@ -184,18 +184,18 @@ end
 -- slider handler, called only when a slider moves (or every frame — the diff no-ops if nothing changed)
 function applyTone(self)
     for jointName, w in pairs(joints) do
-        local j = scene.component(w, "SixDofJoint")
+        local j = w:get_component("SixDofJoint")
         j.motorFreq = { kToneFreq, kToneFreq, kToneFreq }
         j.motorDamp = { kToneDamp, kToneDamp, kToneDamp }
         j.frictionAng = { kGripTorque, kGripTorque, kGripTorque }
     end
-    scene.component(joints["lCollar"], "SixDofJoint").motorFreq = {kToneFreq * 10.0, kToneFreq * 10.0, kToneFreq * 10.0}
-    scene.component(joints["rCollar"], "SixDofJoint").motorFreq = {kToneFreq * 10.0, kToneFreq * 10.0, kToneFreq * 10.0}
+    joints["lCollar"]:get_component("SixDofJoint").motorFreq = {kToneFreq * 10.0, kToneFreq * 10.0, kToneFreq * 10.0}
+    joints["rCollar"]:get_component("SixDofJoint").motorFreq = {kToneFreq * 10.0, kToneFreq * 10.0, kToneFreq * 10.0}
 
-    scene.component(joints["rShin"], "SixDofJoint").motorFreq = {kToneFreq * 0.1, kToneFreq * 0.1, kToneFreq * 0.1}
-    scene.component(joints["lShin"], "SixDofJoint").motorFreq = {kToneFreq * 0.1, kToneFreq * 0.1, kToneFreq * 0.1}
+    joints["rShin"]:get_component("SixDofJoint").motorFreq = {kToneFreq * 0.1, kToneFreq * 0.1, kToneFreq * 0.1}
+    joints["lShin"]:get_component("SixDofJoint").motorFreq = {kToneFreq * 0.1, kToneFreq * 0.1, kToneFreq * 0.1}
     for _, b in pairs(boneEnt) do
-        local rb = scene.component(b, "RigidBody")
+        local rb = b:get_component("RigidBody")
         rb.damping = kBodyDamping
         rb.friction = kBodyFriction
     end

@@ -1,18 +1,18 @@
-#include "script/scene_script.hpp"
-#include "script/lua_util.hpp"
-
+#include "app/engine.hpp"
 #include "assets.hpp"
 #include "scene.hpp"
-#include "app/engine.hpp"
+#include "script/lua_util.hpp"
+#include "script/scene_script.hpp"
 #include "util.hpp"
 #include <algorithm>
 #include <cstdio>
-#include <cstring>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <lua.hpp>
+#include <set>
 #include <vector>
 
 namespace {
@@ -100,11 +100,15 @@ int luaRequire(lua_State* L) {
 }
 
 SceneScript* SceneScript::sSelf(lua_State* L) {
+    if (auto* host = luaEntityHost(L))
+        return host;
     return (SceneScript*)lua_touserdata(L, lua_upvalueindex(1));
 }
 
 void SceneScript::init(Engine& w) {
     m_w = &w;
+    m_legacyEntities = w.legacyEntities;
+    ++m_epoch;
     L = luaL_newstate();
     lua_atpanic(L, scenePanic);
     luaL_openlibs(L);
@@ -118,6 +122,7 @@ void SceneScript::init(Engine& w) {
     lua_pushcclosure(L, luaRequire, 1);
     lua_setglobal(L, "require");
     lua_newtable(L);
+    luaRegisterEntity(L, this);
     luaRegisterComponents(L, this);
     luaRegisterScene(L, this);
     lua_setglobal(L, "scene");
@@ -383,8 +388,10 @@ static bool parseVarUrl(const std::string& url, std::string& name, std::string& 
 }
 
 static void setDotted(lua_State* L, int baseIdx, const std::string& key, int valAbs);
+static bool pullValue(lua_State* L, int idx, const std::string& key, LuaScript& ls, ScriptVarKind& kind);
 
-static const LuaScript* findVarScript(const entt::registry& reg, const std::string& name, std::string& err) {
+static const LuaScript* findVarScript(const entt::registry& reg, const std::string& name, std::string& err,
+                                      entt::entity* entityOut = nullptr) {
     entt::entity ent = entt::null;
     int found = 0;
     for (auto [e, n] : reg.view<Name>().each()) {
@@ -406,6 +413,8 @@ static const LuaScript* findVarScript(const entt::registry& reg, const std::stri
         err = "entity '" + name + "' has no script";
         return nullptr;
     }
+    if (entityOut)
+        *entityOut = ent;
     return ls;
 }
 
@@ -415,27 +424,38 @@ bool SceneScript::varStr(const entt::registry& reg, const std::string& url, std:
         err = "expected 'name.LuaScript.var'";
         return false;
     }
-    const auto* ls = findVarScript(reg, name, err);
-    if (!ls)
+    entt::entity entity = entt::null;
+    if (!findVarScript(reg, name, err, &entity))
         return false;
-    auto it = ls->varsS.find(path);
-    if (it == ls->varsS.end()) {
-        err = "no var '" + path + "' in script of '" + name + "'";
+    return varStrForEntity(reg, entity, path, out, err);
+}
+
+bool SceneScript::varStrForEntity(const entt::registry& reg, entt::entity scriptEntity, const std::string& path,
+                                  std::string& out, std::string& err) {
+    const auto* ls = reg.try_get<LuaScript>(scriptEntity);
+    if (!ls || ls->inst < 0) {
+        err = "entity has no active script";
         return false;
     }
-    out = it->second;
+    const auto found = ls->varsS.find(path);
+    if (found == ls->varsS.end() || !ls->varActive(path, ScriptVarKind::String)) {
+        err = "no string var '" + path + "' in entity script";
+        return false;
+    }
+    out = found->second;
     return true;
 }
 
-void SceneScript::setVarStr(const entt::registry& reg, const std::string& url, const std::string& val, std::string& err) {
+bool SceneScript::setVarStr(const entt::registry& reg, const std::string& url, const std::string& val,
+                            std::string& err) {
     std::string name, path;
     if (!parseVarUrl(url, name, path)) {
         err = "expected 'name.LuaScript.var'";
-        return;
+        return false;
     }
     auto* ls = const_cast<LuaScript*>(findVarScript(reg, name, err));
     if (!ls)
-        return;
+        return false;
     if (L && ls->mod > 0) {
         lua_rawgeti(L, LUA_REGISTRYINDEX, ls->mod);
         lua_pushstring(L, val.c_str());
@@ -443,6 +463,55 @@ void SceneScript::setVarStr(const entt::registry& reg, const std::string& url, c
         lua_pop(L, 2);
     }
     ls->varsS[path] = val;
+    ls->varsTyped = true;
+    ls->varKinds[path] = ScriptVarKind::String;
+    return true;
+}
+
+bool SceneScript::setVarValueForEntity(const entt::registry& reg, entt::entity scriptEntity, const std::string& path,
+                                       int idx, std::string& err) {
+    if (!L) {
+        err = "script host is not initialized";
+        return false;
+    }
+    if (lua_isnone(L, idx)) {
+        err = "missing script variable value";
+        return false;
+    }
+    auto* ls = const_cast<LuaScript*>(reg.try_get<LuaScript>(scriptEntity));
+    if (!ls || ls->inst < 0 || ls->mod <= 0 || path.empty()) {
+        err = "entity has no active script or the variable path is empty";
+        return false;
+    }
+    const int value = lua_absindex(L, idx);
+    ScriptVarKind kind;
+    const bool supported = pullValue(L, value, path, *ls, kind);
+    if (!supported && !lua_isnil(L, value)) {
+        err = "unsupported script variable type for '" + path + "'";
+        return false;
+    }
+    lua_rawgeti(L, LUA_REGISTRYINDEX, ls->mod);
+    lua_pushvalue(L, value);
+    setDotted(L, lua_gettop(L) - 1, path, lua_gettop(L));
+    lua_pop(L, 2);
+    ls->varsTyped = true;
+    if (supported)
+        ls->varKinds[path] = kind;
+    else
+        ls->varKinds.erase(path);
+    return true;
+}
+
+bool SceneScript::setVarValue(const entt::registry& reg, const std::string& url, int idx, std::string& err) {
+    std::string name, path;
+    if (!parseVarUrl(url, name, path)) {
+        err = "expected 'name.LuaScript.var'";
+        return false;
+    }
+    entt::entity entity = entt::null;
+    if (!findVarScript(reg, name, err, &entity))
+        return false;
+    return setVarValueForEntity(reg, entity, path, idx, err);
 }
 
 void SceneScript::callUrl(const std::string& url, entt::entity arg) {
@@ -486,7 +555,7 @@ void SceneScript::callUrl(const std::string& url, entt::entity arg) {
             lua_pushstring(L, lit.c_str());
         nargs = 2;
     }
-    lua_pushinteger(L, entt::to_integral(arg));
+    luaPushEnt(L, arg);
     if (lua_pcall(L, nargs, 0, 0) != LUA_OK)
         reportError("target url");
     lua_pop(L, 1);
@@ -497,12 +566,17 @@ void SceneScript::onScriptDestroy(entt::registry& reg, entt::entity e) {
         destroyScript(ls->inst, ls->params, ls->onReady, ls->animate, ls->physics, ls->triggerEnter, ls->triggerExit);
 }
 
-/// script-instance | per-attach instance table passed as self to every hook; fields: entity (the attached entity), params (the table passed to scene.attach_script, when given); its __index metatable is the module, so module functions act as methods and inst fields hold per-instance state
+/// script-instance | per-attach instance table passed as self to every hook; fields: entity (the attached entity handle), params (the table passed to scene.attach_script, when given); its __index metatable is the module, so module functions act as methods and inst fields hold per-instance state
+///
 /// script-hook _on_ready(inst) | called once when the attached module has loaded
+///
 /// script-hook _animate(inst, dt) | called every frame with the frame delta time in seconds
+///
 /// script-hook _physics(inst, dt) | called every physics tick (fixed rate, default 60 Hz, --phys-hz) before the Jolt step, with the tick dt; the place to write kinematic poses
-/// script-hook _on_trigger_enter(inst, other) | called when a body enters this entity's sensor volume (KinematicBody.sensor = true); other is the entering entity; edge-triggered, once per entry
-/// script-hook _on_trigger_exit(inst, other) | called when a body leaves that sensor volume
+///
+/// script-hook _on_trigger_enter(inst, other: entity) | called when a body enters this entity's sensor volume (KinematicBody.sensor = true); other is the entering entity handle; edge-triggered, once per entry
+///
+/// script-hook _on_trigger_exit(inst, other: entity) | called when a body leaves that sensor volume; other is the exiting entity handle
 int SceneScript::activateOne(entt::entity e) {
     if (!w().reg.valid(e))
         return -1;
@@ -617,39 +691,54 @@ void SceneScript::activateScripts() {
     }
 }
 
-/// script-vars | a script's top-level non-locals are its vars (a `local` stays private); they are mirrored into typed C++ maps every frame — pulled after every hook pass, pushed back before — and are bindable through `name.LuaScript.var` URLs; numbers map to float, booleans and strings stay typed, and flat 3/4-number tables become vec3/quat slots. Nested tables are data, not vars: they are never walked (keep them local).
-static void pullValue(lua_State* L, int idx, const std::string& key, LuaScript& ls) {
-    if (lua_isnumber(L, idx)) {
+/// script-vars | a script's top-level non-locals are its vars (a `local` stays private); they are mirrored into typed
+/// C++ maps every frame — pulled after every hook pass, pushed back before — and are bindable through
+/// `name.LuaScript.var` URLs; numbers map to float, booleans and strings stay typed, flat 3/4-number tables become
+/// vec3/quat slots, and entity handles become exact entity refs. Nested tables are data, not vars: they are never
+/// walked (keep them local).
+static bool pullValue(lua_State* L, int idx, const std::string& key, LuaScript& ls, ScriptVarKind& kind) {
+    if (luaIsEntity(L, idx)) {
+        ls.varsE[key] = luaReadEntRaw(L, idx);
+        kind = ScriptVarKind::Entity;
+        return true;
+    }
+    if (lua_type(L, idx) == LUA_TNUMBER) {
         ls.varsF[key] = (float)lua_tonumber(L, idx);
-        return;
+        kind = ScriptVarKind::Float;
+        return true;
     }
     if (lua_isboolean(L, idx)) {
         ls.varsB[key] = lua_toboolean(L, idx);
-        return;
+        kind = ScriptVarKind::Bool;
+        return true;
     }
-    if (lua_isstring(L, idx)) {
+    if (lua_type(L, idx) == LUA_TSTRING) {
         ls.varsS[key] = lua_tostring(L, idx);
-        return;
+        kind = ScriptVarKind::String;
+        return true;
     }
     if (!lua_istable(L, idx))
-        return;
-    // flat number arrays only (vec3/quat): probing by index keeps sync off table walks entirely
+        return false;
     const int len = (int)lua_rawlen(L, idx);
     if (len != 3 && len != 4)
-        return;
+        return false;
     float vals[4]{};
     for (int i = 0; i < len; ++i) {
         lua_geti(L, idx, i + 1);
-        const bool num = lua_isnumber(L, -1);
+        const bool num = lua_type(L, -1) == LUA_TNUMBER;
         vals[i] = (float)lua_tonumber(L, -1);
         lua_pop(L, 1);
         if (!num)
-            return;
+            return false;
     }
-    if (len == 3)
+    if (len == 3) {
         ls.varsV3[key] = V3(vals[0], vals[1], vals[2]);
-    else
+        kind = ScriptVarKind::V3;
+    } else {
         ls.varsQ[key] = Quat(vals[0], vals[1], vals[2], vals[3]);
+        kind = ScriptVarKind::Quat;
+    }
+    return true;
 }
 
 static void setDotted(lua_State* L, int baseIdx, const std::string& key, int valAbs) {
@@ -685,7 +774,7 @@ static void setDotted(lua_State* L, int baseIdx, const std::string& key, int val
         lua_pop(L, 1);
 }
 
-// pull never erases mirror entries (keeps bound UrlRef slots stable)
+// Mirror storage is retained for stable URL pointers; active type tags prevent stale values being pushed back.
 void SceneScript::syncVars(entt::registry& reg, bool pushToLua) {
     if (!L)
         return;
@@ -694,49 +783,77 @@ void SceneScript::syncVars(entt::registry& reg, bool pushToLua) {
             continue;
         lua_rawgeti(L, LUA_REGISTRYINDEX, ls.mod);
         const int varsAbs = lua_gettop(L);
-        {
-            if (pushToLua) {
-                for (const auto& [k, v] : ls.varsF) {
-                    lua_pushnumber(L, v);
-                    setDotted(L, varsAbs, k, lua_gettop(L));
-                    lua_pop(L, 1);
-                }
-                for (const auto& [k, v] : ls.varsB) {
-                    lua_pushboolean(L, v);
-                    setDotted(L, varsAbs, k, lua_gettop(L));
-                    lua_pop(L, 1);
-                }
-                for (const auto& [k, v] : ls.varsS) {
-                    lua_pushstring(L, v.c_str());
-                    setDotted(L, varsAbs, k, lua_gettop(L));
-                    lua_pop(L, 1);
-                }
-                for (const auto& [k, v] : ls.varsV3) {
-                    LuaTable t(L, 3, 0);
-                    t.appendNum(v.x);
-                    t.appendNum(v.y);
-                    t.appendNum(v.z);
-                    setDotted(L, varsAbs, k, t.idx);
-                    lua_pop(L, 1);
-                }
-                for (const auto& [k, v] : ls.varsQ) {
-                    LuaTable t(L, 4, 0);
-                    t.appendNum(v.x);
-                    t.appendNum(v.y);
-                    t.appendNum(v.z);
-                    t.appendNum(v.w);
-                    setDotted(L, varsAbs, k, t.idx);
-                    lua_pop(L, 1);
-                }
-            } else {
-                lua_pushnil(L);
-                while (lua_next(L, varsAbs) != 0) {
-                    if (const char* k = lua_tostring(L, -2))
-                        if (std::strcmp(k, "_G") != 0)  // never walk the global environment
-                            pullValue(L, -1, k, ls);
-                    lua_pop(L, 1);
-                }
+        if (pushToLua) {
+            for (const auto& [k, v] : ls.varsF) {
+                if (!ls.varActive(k, ScriptVarKind::Float))
+                    continue;
+                lua_pushnumber(L, v);
+                setDotted(L, varsAbs, k, lua_gettop(L));
+                lua_pop(L, 1);
             }
+            for (const auto& [k, v] : ls.varsB) {
+                if (!ls.varActive(k, ScriptVarKind::Bool))
+                    continue;
+                lua_pushboolean(L, v);
+                setDotted(L, varsAbs, k, lua_gettop(L));
+                lua_pop(L, 1);
+            }
+            for (const auto& [k, v] : ls.varsS) {
+                if (!ls.varActive(k, ScriptVarKind::String))
+                    continue;
+                lua_pushstring(L, v.c_str());
+                setDotted(L, varsAbs, k, lua_gettop(L));
+                lua_pop(L, 1);
+            }
+            for (const auto& [k, v] : ls.varsV3) {
+                if (!ls.varActive(k, ScriptVarKind::V3))
+                    continue;
+                LuaTable t(L, 3, 0);
+                t.appendNum(v.x);
+                t.appendNum(v.y);
+                t.appendNum(v.z);
+                setDotted(L, varsAbs, k, t.idx);
+                lua_pop(L, 1);
+            }
+            for (const auto& [k, v] : ls.varsQ) {
+                if (!ls.varActive(k, ScriptVarKind::Quat))
+                    continue;
+                LuaTable t(L, 4, 0);
+                t.appendNum(v.x);
+                t.appendNum(v.y);
+                t.appendNum(v.z);
+                t.appendNum(v.w);
+                setDotted(L, varsAbs, k, t.idx);
+                lua_pop(L, 1);
+            }
+            for (const auto& [k, v] : ls.varsE) {
+                if (!ls.varActive(k, ScriptVarKind::Entity))
+                    continue;
+                luaPushEnt(L, v);
+                setDotted(L, varsAbs, k, lua_gettop(L));
+                lua_pop(L, 1);
+            }
+        } else {
+            ls.varsTyped = true;
+            std::set<std::string> seen;
+            lua_pushnil(L);
+            while (lua_next(L, varsAbs) != 0) {
+                if (lua_type(L, -2) == LUA_TSTRING) {
+                    const char* k = lua_tostring(L, -2);
+                    if (std::strcmp(k, "_G") != 0) {
+                        seen.insert(k);
+                        ScriptVarKind kind;
+                        if (pullValue(L, -1, k, ls, kind))
+                            ls.varKinds[k] = kind;
+                        else
+                            ls.varKinds.erase(k);
+                    }
+                }
+                lua_pop(L, 1);
+            }
+            std::erase_if(ls.varKinds, [&](const auto& entry) {
+                return entry.first.find('.') == std::string::npos && !seen.contains(entry.first);
+            });
         }
         lua_pop(L, 1);
     }

@@ -41,9 +41,9 @@ end
 function M.boneClouds(skel, weightThreshold, meshMaterialsCollisionShapes)
     local clouds = {}
     for _, me in ipairs(skel.meshes) do
-        local g = scene.component(me, "Geometry")
+        local g = me:get_component("Geometry")
         if meshMaterialsCollisionShapes ~= nil then
-            if not valid_material(meshMaterialsCollisionShapes, scene.name(scene.component(me, "MaterialRef").material)) then 
+            if not valid_material(meshMaterialsCollisionShapes, scene.name(me:get_component("MaterialRef").material)) then
                 goto cont 
             end
         end
@@ -141,10 +141,10 @@ function M.buildJoints(skel)
         nameByJoint[j] = skel.boneNames[i]
     end
     local function jointParent(e)
-        local p = scene.component(e, "Parent")
+        local p = e:get_component("Parent")
         while p and p.e do
             if jointSet[p.e] then return p.e end
-            p = scene.component(p.e, "Parent")
+            p = p.e:get_component("Parent")
         end
         return nil
     end
@@ -283,7 +283,7 @@ function M.createSubRagdoll(ch, char_prefix, boneEnt, boneNames, tag, limits, op
                    grip = opts.tone and opts.tone.grip or M.kGripTorque }
     local skelEnt = scene.find_components("Skeleton", ch)[1]
     assert(skelEnt, tag .. ": no skeleton under the character root")
-    local skel = scene.component(skelEnt, "Skeleton")
+    local skel = skelEnt:get_component("Skeleton")
 
     -- captured before any bodies exist: attachBone reparents the gltf bones under the new rigid
     -- bodies, so the skeleton-ancestor walk only works while the original hierarchy is intact

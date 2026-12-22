@@ -8,15 +8,30 @@ inline entt::entity findNamedEntity(const entt::registry& reg, const std::string
     return entt::null;
 }
 
-inline Transform worldTransform(const entt::registry& reg, entt::entity e) {
+inline bool worldTransformChecked(const entt::registry& reg, entt::entity e, Transform& out) {
     Transform acc{};
     bool have = false;
+    size_t steps = 0;
+    const size_t maxSteps = reg.storage<entt::entity>()->size();
     while (e != entt::null) {
-        const Transform& t = reg.get<Transform>(e);
-        acc = have ? transformCompose(t, acc) : t;
+        if (++steps > maxSteps || !reg.valid(e))
+            return false;
+        const auto* t = reg.try_get<Transform>(e);
+        if (!t)
+            return false;
+        acc = have ? transformCompose(*t, acc) : *t;
         have = true;
         const auto* p = reg.try_get<Parent>(e);
         e = p ? p->e : entt::null;
     }
-    return acc;
+    if (!have)
+        return false;
+    out = acc;
+    return true;
+}
+
+inline Transform worldTransform(const entt::registry& reg, entt::entity e) {
+    Transform out{};
+    worldTransformChecked(reg, e, out);
+    return out;
 }

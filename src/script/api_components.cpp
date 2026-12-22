@@ -18,7 +18,7 @@ static void reg(lua_State* L, SceneScript* host, const char* name, lua_CFunction
 }
 
 static entt::entity entityOrName(const Engine& w, lua_State* L, int idx) {
-    if (lua_isnumber(L, idx))
+    if (luaIsEntity(L, idx) || lua_type(L, idx) == LUA_TNUMBER)
         return luaReadEnt(L, idx);
     return findNamedEntity(w.reg, luaL_checkstring(L, idx));
 }
@@ -34,7 +34,7 @@ static std::vector<entt::entity> findComponentEntities(const Engine& w, entt::en
     }
     std::vector<entt::entity> stack;
     const auto enqueue = [&](entt::entity e) {
-        if (e != entt::null && queued.insert(entt::to_integral(e)).second)
+        if (e != entt::null && reg.valid(e) && queued.insert(entt::to_integral(e)).second)
             stack.push_back(e);
     };
     if (root != entt::null) {
@@ -64,73 +64,140 @@ static entt::entity skelEntity(const Engine& w, entt::entity e) {
     return v.empty() ? entt::null : v.front();
 }
 
-bool readCompFields(lua_State* L, int idx, CompFields& out, std::string& err, const char* skipField) {
+static bool arrayLength(lua_State* L, int idx, size_t& len, std::string& err) {
+    const int table = lua_absindex(L, idx);
+    len = lua_rawlen(L, table);
+    size_t keys = 0;
     lua_pushnil(L);
-    while (lua_next(L, idx) != 0) {
+    while (lua_next(L, table) != 0) {
+        if (!lua_isinteger(L, -2) || lua_tointeger(L, -2) < 1) {
+            err = "array keys must be consecutive positive integers";
+            return false;
+        }
+        ++keys;
+        lua_pop(L, 1);
+    }
+    if (keys != len) {
+        err = "sparse arrays are not supported";
+        return false;
+    }
+    return true;
+}
+
+static bool readCompField(lua_State* L, int idx, const char* name, const FieldDesc* desc, CompField& f,
+                          std::string& err) {
+    const int value = lua_absindex(L, idx);
+    f.name = name;
+    if (lua_isboolean(L, value)) {
+        f.v[0] = lua_toboolean(L, value) ? 1.0f : 0.0f;
+        f.n = 1;
+        return true;
+    }
+    if (lua_type(L, value) == LUA_TSTRING) {
+        f.isStr = true;
+        f.str = lua_tostring(L, value);
+        return true;
+    }
+    if (luaIsEntity(L, value)) {
+        f.hasEnt = true;
+        f.ent = luaReadEnt(L, value);
+        return true;
+    }
+    if (lua_type(L, value) == LUA_TNUMBER) {
+        f.v[0] = (float)lua_tonumber(L, value);
+        f.n = 1;
+        if (lua_isinteger(L, value) && desc && desc->kind == FieldKind::Ref) {
+            f.hasEnt = true;
+            f.ent = luaReadEntRaw(L, value);
+        }
+        return true;
+    }
+    if (!lua_istable(L, value)) {
+        err = "field '" + f.name + "' must be a number, boolean, string, entity, or array";
+        return false;
+    }
+    size_t len = 0;
+    if (!arrayLength(L, value, len, err)) {
+        err = "field '" + f.name + "': " + err;
+        return false;
+    }
+    f.n = static_cast<int>(len);
+    if (len == 0) {
+        f.isEmptyArr = true;
+        return true;
+    }
+    bool anyNumber = false, anyHandle = false, anyString = false;
+    for (size_t i = 1; i <= len; ++i) {
+        lua_geti(L, value, static_cast<lua_Integer>(i));
+        anyNumber = anyNumber || lua_type(L, -1) == LUA_TNUMBER;
+        anyHandle = anyHandle || luaIsEntity(L, -1);
+        anyString = anyString || lua_type(L, -1) == LUA_TSTRING;
+        const bool valid = lua_type(L, -1) == LUA_TNUMBER || lua_type(L, -1) == LUA_TSTRING || luaIsEntity(L, -1);
+        lua_pop(L, 1);
+        if (!valid) {
+            err = "field '" + f.name + "' arrays must contain only numbers, strings, or entity handles";
+            return false;
+        }
+    }
+    if (anyString && (anyNumber || anyHandle)) {
+        err = "field '" + f.name + "' mixes strings with numbers or entity handles";
+        return false;
+    }
+    if (anyHandle && desc && desc->kind != FieldKind::EntArr) {
+        err = "field '" + f.name + "' does not accept entity handles";
+        return false;
+    }
+    const bool entityArray = desc ? desc->kind == FieldKind::EntArr : anyHandle;
+    for (size_t i = 1; i <= len; ++i) {
+        lua_geti(L, value, static_cast<lua_Integer>(i));
+        if (lua_type(L, -1) == LUA_TSTRING) {
+            f.strArr.emplace_back(lua_tostring(L, -1));
+        } else if (luaIsEntity(L, -1)) {
+            const entt::entity e = luaReadEnt(L, -1);
+            f.entArr.push_back(e);
+        } else if (entityArray) {
+            if (!lua_isinteger(L, -1)) {
+                lua_pop(L, 1);
+                err = "field '" + f.name + "' entity ids must be integers or handles";
+                return false;
+            }
+            f.entArr.push_back(luaReadEntRaw(L, -1));
+        } else {
+            f.arr.emplace_back((float)lua_tonumber(L, -1));
+        }
+        lua_pop(L, 1);
+    }
+    if (entityArray && !anyString) {
+        auto* host = luaEntityHost(L);
+        if (host && !host->legacyEntities())
+            for (size_t i = 0; i < f.entArr.size(); ++i)
+                if (f.entArr[i] == entt::null) {
+                    err = "field '" + f.name + "' has a null entity at array index " + std::to_string(i + 1);
+                    return false;
+                }
+        f.isEntArr = true;
+    } else if (anyString) {
+        f.isStrArr = true;
+    } else {
+        f.isArr = true;
+    }
+    return true;
+}
+
+bool readCompFields(lua_State* L, int idx, CompFields& out, std::string& err, const char* skipField,
+                    const TypeDesc* desc) {
+    const int table = lua_absindex(L, idx);
+    lua_pushnil(L);
+    while (lua_next(L, table) != 0) {
         const char* name = luaL_checkstring(L, -2);
         if (skipField && std::strcmp(name, skipField) == 0) {
             lua_pop(L, 1);
             continue;
         }
         CompField f;
-        f.name = name;
-        if (lua_isboolean(L, -1)) {
-            f.v[0] = lua_toboolean(L, -1) ? 1.0f : 0.0f;
-            f.n = 1;
-        } else if (lua_type(L, -1) == LUA_TSTRING) {
-            // the type is what separates number from string here: lua_isnumber() answers true for numeric
-            // strings (a label of "0" is text, not a count) and lua_isstring() answers true for numbers, so
-            // either helper alone misclassifies half the cases
-            f.isStr = true;
-            f.str = lua_tostring(L, -1);
-        } else if (lua_type(L, -1) == LUA_TNUMBER) {
-            f.v[0] = (float)lua_tonumber(L, -1);
-            f.n = 1;
-            if (lua_isinteger(L, -1)) {
-                f.hasEnt = true;
-                f.ent = luaReadEnt(L, -1);
-            }
-        } else if (lua_istable(L, -1)) {
-            const int t = lua_absindex(L, -1);
-            bool anyNum = false;
-            for (int i = 1;; ++i) {
-                lua_geti(L, t, i);
-                if (lua_isnoneornil(L, -1)) {
-                    lua_pop(L, 1);
-                    break;
-                }
-                if (lua_type(L, -1) == LUA_TNUMBER) {
-                    f.arr.emplace_back((float)lua_tonumber(L, -1));
-                    anyNum = true;
-                } else if (lua_type(L, -1) == LUA_TSTRING) {
-                    f.strArr.emplace_back(lua_tostring(L, -1));
-                } else {
-                    lua_pop(L, 1);
-                    err = "field '" + std::string(name) + "' must be an array of numbers or strings";
-                    lua_pop(L, 1);
-                    return false;
-                }
-                lua_pop(L, 1);
-                f.n = i;
-            }
-            if (f.n == 0) {
-                err = "field '" + std::string(name) + "' must be a non-empty array of numbers or strings";
-                lua_pop(L, 1);
-                return false;
-            }
-            if (anyNum && !f.strArr.empty()) {
-                err = "field '" + std::string(name) + "' mixes numbers and strings";
-                lua_pop(L, 1);
-                return false;
-            }
-            f.isArr = anyNum;
-            f.isStrArr = !anyNum;
-        } else {
-            lua_pop(L, 1);
-            err = "field '" + std::string(name) + "' must be a number, boolean, string, or array";
+        if (!readCompField(L, -1, name, desc ? findField(desc, name) : nullptr, f, err))
             return false;
-        }
-        out.push_back(f);
+        out.push_back(std::move(f));
         lua_pop(L, 1);
     }
     return true;
@@ -166,9 +233,12 @@ static std::vector<entt::entity> subtreeEntities(entt::registry& reg, entt::enti
         children[entt::to_integral(p.e)].push_back(c);
     std::vector<entt::entity> out;
     std::vector<entt::entity> stack{root};
+    std::set<unsigned> queued;
     while (!stack.empty()) {
         const auto cur = stack.back();
         stack.pop_back();
+        if (!reg.valid(cur) || !queued.insert(entt::to_integral(cur)).second)
+            continue;
         out.push_back(cur);
         if (const auto it = children.find(entt::to_integral(cur)); it != children.end())
             for (const auto c : it->second)
@@ -177,7 +247,7 @@ static std::vector<entt::entity> subtreeEntities(entt::registry& reg, entt::enti
     return out;
 }
 
-/// scene.entity(name?: string) -> entity | create a new empty entity and return its id. With `name` it is also
+/// scene.entity(name?: string) -> entity | create a new empty entity and return its handle. With `name` it is also
 /// registered under that world name (looked up by scene.get_entity, used in URLs and spawn ref resolution). An entity
 /// does nothing until components are emplaced on it; destroy it with scene.destroy.
 ///     local e = scene.entity("hero")
@@ -200,7 +270,8 @@ static int lCompMutate(lua_State* L, const char* op, CompMutateFn fn) {
     const bool geom = type == "Geometry";
     CompFields fields;
     std::string err;
-    if (lua_istable(L, 3) && !readCompFields(L, 3, fields, err, geom ? "shapes" : nullptr))
+    const CompReg* comp = compFor(type);
+    if (lua_istable(L, 3) && !readCompFields(L, 3, fields, err, geom ? "shapes" : nullptr, comp ? comp->desc : nullptr))
         return luaL_error(L, "scene.%s %s: %s", op, type.c_str(), err.c_str());
     if (!fn(w.reg, e, type, fields, err))
         return luaL_error(L, "scene.%s %s: %s", op, type.c_str(), err.c_str());
@@ -212,7 +283,7 @@ static int lCompMutate(lua_State* L, const char* op, CompMutateFn fn) {
 /// scene.emplace(e: entity, type: string, fields?: table) | create (or replace) component `type` on e from a field
 /// table; see the Component Reference below for valid types and fields. Omitted fields take their C++ defaults; an
 /// unknown type or malformed field is an error. A Geometry table may additionally carry "shapes" = an array of shape-key
-/// tables {name, pos, nrm?, uv?, idx?}. Returns nothing - read the result back with scene.component(e, type).
+/// tables {name, pos, nrm?, uv?, idx?}. Returns nothing - read the result back with e:get_component(type).
 ///     local e = scene.entity()
 ///     scene.emplace(e, "Transform", { pos = {0, 2, 0}, quat = {0, 0.7071, 0, 0.7071} })
 static int lCompEmplace(lua_State* L) {
@@ -237,9 +308,9 @@ static entt::entity resolveRef(const std::unordered_map<std::string, entt::entit
 /// scene.spawn(tbl: table, parent?: entity|string) -> table | materialize a name->node map into live entities in one
 /// call. Each node is a component-name -> field-table map (e.g. {Transform = {...}, RigidBody = {...}}); the map key
 /// becomes the world name (suffixed "#2", "#3", ... when the name is already taken), and "Name" keys inside a node are
-/// ignored. Refs: an integer is used as-is; a string resolves against this spawn's names first, then world names. A
-/// Renderable without "geom" defaults to the node's own Geometry. `parent` (entity or name, must have a Transform)
-/// parents every root node that has no Parent of its own. Returns the name->entity map.
+/// ignored. Refs: a handle or integer id is used as-is; a string resolves against this spawn's names first, then world
+/// names. A Renderable without "geom" defaults to the node's own Geometry. `parent` (entity or name, must have a
+/// Transform) parents every root node that has no Parent of its own. Returns the name->entity map.
 ///     local e = scene.spawn({
 ///         col  = { CapsuleShape = { halfLen = 0.5, radius = 0.3 } },
 ///         body = { Transform = { pos = {0, 1, 0} },
@@ -251,9 +322,9 @@ static int lSpawn(lua_State* L) {
     luaL_checktype(L, 1, LUA_TTABLE);
     const int tbl = lua_absindex(L, 1);
     entt::entity parent = entt::null;
-    if (lua_isnumber(L, 2)) {
+    if (luaIsEntity(L, 2) || lua_type(L, 2) == LUA_TNUMBER) {
         parent = luaReadEnt(L, 2);
-    } else if (lua_isstring(L, 2)) {
+    } else if (lua_type(L, 2) == LUA_TSTRING) {
         parent = findNamedEntity(w.reg, lua_tostring(L, 2));
         if (parent == entt::null)
             return luaL_error(L, "scene.spawn: unknown parent '%s'", lua_tostring(L, 2));
@@ -294,7 +365,7 @@ static int lSpawn(lua_State* L) {
             const int fidx = lua_absindex(L, -1);
             CompFields fields;
             std::string err;
-            if (!readCompFields(L, fidx, fields, err, nullptr))
+            if (!readCompFields(L, fidx, fields, err, nullptr, refl::findType(cn)))
                 return luaL_error(L, "scene.spawn: %s.%s: %s", key.c_str(), cn, err.c_str());
             for (auto& f : fields)
                 if (f.isStr && f.name == "e") {
@@ -338,39 +409,17 @@ static int lSpawn(lua_State* L) {
             const int fidx = lua_absindex(L, -1);
             CompFields fields;
             std::string err;
-            if (!readCompFields(L, fidx, fields, err, nullptr)) {
+            const TypeDesc* t = refl::findType(cn.c_str());
+            if (!readCompFields(L, fidx, fields, err, nullptr, t)) {
                 lua_pop(L, 1);
                 return luaL_error(L, "scene.spawn: %s.%s: %s", key.c_str(), cn.c_str(), err.c_str());
             }
-            const TypeDesc* t = refl::findType(cn.c_str());
             if (t) {
                 for (auto& f : fields) {
                     const FieldDesc* d = findField(t, f.name);
-                    if (!d)
-                        continue;
-                    if (f.isStr && d->kind == FieldKind::Ref) {
-                        const entt::entity r = resolveRef(batch, w.reg, f.str);
-                        if (r == entt::null) {
-                            lua_pop(L, 1);
-                            return luaL_error(L, "scene.spawn: %s.%s.%s: unknown entity '%s'", key.c_str(), cn.c_str(),
-                                              f.name.c_str(), f.str.c_str());
-                        }
-                        f.isStr = false;
-                        f.hasEnt = true;
-                        f.ent = r;
-                    } else if (f.isStrArr && d->kind == FieldKind::EntArr) {
-                        f.arr.clear();
-                        for (const std::string& s : f.strArr) {
-                            const entt::entity r = resolveRef(batch, w.reg, s);
-                            if (r == entt::null) {
-                                lua_pop(L, 1);
-                                return luaL_error(L, "scene.spawn: %s.%s.%s: unknown entity '%s'", key.c_str(),
-                                                  cn.c_str(), f.name.c_str(), s.c_str());
-                            }
-                            f.arr.push_back((float)r);
-                        }
-                        f.isStrArr = false;
-                        f.isArr = true;
+                    if (d && !resolveCompField(w.reg, *d, f, err, &batch)) {
+                        lua_pop(L, 1);
+                        return luaL_error(L, "scene.spawn: %s.%s: %s", key.c_str(), cn.c_str(), err.c_str());
                     }
                 }
             }
@@ -435,7 +484,10 @@ static int compViewIndex(lua_State* L) {
     const CompReg* c;
     compViewCtx(L, e, c);
     const char* name = luaL_checkstring(L, 2);
-    Engine& w = SceneScript::sSelf(L)->w();
+    auto* self = SceneScript::sSelf(L);
+    Engine& w = self->w();
+    if (!w.reg.valid(e))
+        return luaL_error(L, "scene view: entity removed");
     void* b = c->tryGet(w.reg, e);
     if (!b) {
         lua_pushnil(L);
@@ -512,10 +564,11 @@ static int compViewIndex(lua_State* L) {
     case FieldKind::EntArr: {
         const auto& a = *(const std::vector<entt::entity>*)src;
         LuaTable t(L, (int)a.size(), 0);
-        int i = 1;
-        for (entt::entity v : a) {
-            luaPushEnt(L, v);
-            lua_seti(L, t.idx, i++);
+        for (size_t i = 0; i < a.size(); ++i) {
+            if (a[i] == entt::null && !self->legacyEntities())
+                return luaL_error(L, "scene view: null entity at array index %d", static_cast<int>(i + 1));
+            luaPushEnt(L, a[i]);
+            lua_seti(L, t.idx, static_cast<int>(i + 1));
         }
         break;
     }
@@ -531,54 +584,25 @@ static int compViewNewIndex(lua_State* L) {
     if (!w.reg.valid(e))
         return luaL_error(L, "scene view: entity removed");
     const char* name = luaL_checkstring(L, 2);
+    const FieldDesc* desc = findField(c->desc, name);
+    if (!desc)
+        return luaL_error(L, "scene view: no field '%s' in %s", name, c->name);
     CompField f;
-    f.name = name;
-    if (lua_isboolean(L, 3)) {
-        f.v[0] = lua_toboolean(L, 3) ? 1.0f : 0.0f;
-        f.n = 1;
-    } else if (lua_type(L, 3) == LUA_TSTRING) {
-        // type-based tests only, as in readCompFields: lua_isstring() is true for numbers and
-        // lua_isnumber() is true for numeric strings, so a count label of "3" needs the real type
-        f.isStr = true;
-        f.str = lua_tostring(L, 3);
-    } else if (lua_type(L, 3) == LUA_TNUMBER) {
-        f.v[0] = (float)lua_tonumber(L, 3);
-        f.n = 1;
-        if (lua_isinteger(L, 3)) {
-            f.hasEnt = true;
-            f.ent = luaReadEnt(L, 3);
-        }
-    } else if (lua_istable(L, 3)) {
-        const int t = lua_absindex(L, 3);
-        bool anyNum = false;
-        for (int i = 1;; ++i) {
-            lua_geti(L, t, i);
-            if (lua_isnoneornil(L, -1)) {
-                lua_pop(L, 1);
-                break;
-            }
-            if (lua_type(L, -1) == LUA_TNUMBER) {
-                f.arr.emplace_back((float)lua_tonumber(L, -1));
-                anyNum = true;
-            } else if (lua_type(L, -1) == LUA_TSTRING) {
-                f.strArr.emplace_back(lua_tostring(L, -1));
-            } else {
-                lua_pop(L, 2);
-                return luaL_error(L, "field '%s' must be an array of numbers or strings", name);
-            }
-            lua_pop(L, 1);
-            f.n = i;
-        }
-        if (f.n == 0)
-            return luaL_error(L, "field '%s' must be a non-empty array of numbers or strings", name);
-        if (anyNum && !f.strArr.empty())
-            return luaL_error(L, "field '%s' mixes numbers and strings", name);
-        f.isArr = anyNum;
-        f.isStrArr = !anyNum;
-    } else {
-        return luaL_error(L, "field '%s' must be a number, boolean, string, or array", name);
-    }
     std::string err;
+    if (lua_isnil(L, 3)) {
+        f.name = name;
+        if (desc->kind == FieldKind::Ref) {
+            f.hasEnt = true;
+            f.ent = entt::null;
+        } else if (desc->kind == FieldKind::StrArr || desc->kind == FieldKind::FloatArr ||
+                   desc->kind == FieldKind::UIntArr || desc->kind == FieldKind::EntArr) {
+            f.isEmptyArr = true;
+        } else {
+            return luaL_error(L, "scene view: field '%s' cannot be nil", name);
+        }
+    } else if (!readCompField(L, 3, name, desc, f, err)) {
+        return luaL_error(L, "scene view: %s", err.c_str());
+    }
     if (!compWriteField(w.reg, e, c->name, f, err))
         return luaL_error(L, "scene view: %s", err.c_str());
     return 0;
@@ -602,15 +626,7 @@ static void compViewMetaEnsure(lua_State* L, SceneScript* host) {
     lua_setfield(L, LUA_REGISTRYINDEX, key);
 }
 
-/// scene.component(e: entity, type: string) -> table|nil | a live view of component `type` on e (nil when absent).
-/// Reads resolve on every access, so the view always sees current values; writes go straight into the component and
-/// require it to already exist (create it with scene.emplace/replace first). The view is not a copy - do not keep it
-/// alive across scene.destroy calls. Unknown types are an error; engine-state types (e.g. "KeyboardInput") are
-/// reported as such. vec3 fields read as {x,y,z}, quats as {x,y,z,w}.
-///     local t = scene.component(e, "Transform")
-///     print(t.pos[1])        -- live x position
-///     t.quat = {0, 0, 0, 1}  -- write-through (component must exist)
-static int lComponent(lua_State* L) {
+int luaGetComponentView(lua_State* L) {
     Engine& w = SceneScript::sSelf(L)->w();
     const entt::entity e = luaReadEnt(L, 1);
     const std::string type = luaL_checkstring(L, 2);
@@ -619,7 +635,7 @@ static int lComponent(lua_State* L) {
         std::string msg = refl::findType(type.c_str())
                               ? "component '" + type + "' is engine state, not an entity component"
                               : "unknown component '" + type + "'";
-        return luaL_error(L, "scene.component: %s", msg.c_str());
+        return luaL_error(L, "entity:get_component: %s", msg.c_str());
     }
     if (!c->tryGet(w.reg, e)) {
         lua_pushnil(L);
@@ -637,7 +653,8 @@ static int lComponent(lua_State* L) {
 }
 
 /// scene.remove(e: entity, type: string) | remove component `type` from e; errors if the type is unknown or the
-/// component is absent. Any live views of it become invalid afterwards.
+/// component is absent. Existing views read nil for the removed component and error on writes; re-emplacing the same
+/// type makes those views live again.
 static int lCompRemove(lua_State* L) {
     Engine& w = SceneScript::sSelf(L)->w();
     const entt::entity e = luaReadEnt(L, 1);
@@ -702,7 +719,9 @@ static int lWorldPose(lua_State* L) {
     const entt::entity e = entityOrName(w, L, 1);
     if (e == entt::null || !w.reg.try_get<Transform>(e))
         return luaL_error(L, "scene.world_pose: no such entity with a Transform");
-    const Transform t = worldTransform(w.reg, e);
+    Transform t;
+    if (!worldTransformChecked(w.reg, e, t))
+        return luaL_error(L, "scene.world_pose: invalid Transform/Parent hierarchy");
     lua_createtable(L, 0, 2);
     lua_createtable(L, 0, 3);
     lua_pushnumber(L, t.pos.x);
@@ -812,7 +831,7 @@ static int lName(lua_State* L) {
 static int lFindComponents(lua_State* L) {
     const Engine& w = SceneScript::sSelf(L)->w();
     const std::string comp = luaL_checkstring(L, 1);
-    const entt::entity root = lua_isnumber(L, 2) ? luaReadEnt(L, 2) : entt::null;
+    const entt::entity root = lua_isnoneornil(L, 2) ? entt::null : luaReadEnt(L, 2);
     const auto found = findComponentEntities(w, root, comp);
     lua_createtable(L, (int)found.size(), 0);
     for (size_t i = 0; i < found.size(); ++i) {
@@ -1011,6 +1030,17 @@ static int lAddChild(lua_State* L) {
         return luaL_error(L, "scene.add_child: invalid entity");
     if (!w.reg.try_get<Transform>(parent))
         return luaL_error(L, "scene.add_child: parent has no Transform");
+    if (parent == child)
+        return luaL_error(L, "scene.add_child: an entity cannot parent itself");
+    std::set<unsigned> ancestors;
+    for (entt::entity ancestor = parent; ancestor != entt::null;) {
+        if (!w.reg.valid(ancestor) || !ancestors.insert(entt::to_integral(ancestor)).second)
+            return luaL_error(L, "scene.add_child: invalid or cyclic parent hierarchy");
+        if (ancestor == child)
+            return luaL_error(L, "scene.add_child: reparenting would create a cycle");
+        const auto* p = w.reg.try_get<Parent>(ancestor);
+        ancestor = p ? p->e : entt::null;
+    }
     bool keepWorld = false;
     if (lua_istable(L, 3)) {
         lua_getfield(L, 3, "keepWorld");
@@ -1020,9 +1050,10 @@ static int lAddChild(lua_State* L) {
     if (keepWorld) {
         if (!w.reg.try_get<Transform>(child))
             return luaL_error(L, "scene.add_child: keepWorld requires the child to have a Transform");
-        const auto local =
-            transformCompose(transformInvert(worldTransform(w.reg, parent)), worldTransform(w.reg, child));
-        w.reg.get<Transform>(child) = local;
+        Transform parentWorld, childWorld;
+        if (!worldTransformChecked(w.reg, parent, parentWorld) || !worldTransformChecked(w.reg, child, childWorld))
+            return luaL_error(L, "scene.add_child: invalid Transform/Parent hierarchy");
+        w.reg.get<Transform>(child) = transformCompose(transformInvert(parentWorld), childWorld);
     }
     w.reg.emplace_or_replace<Parent>(child, parent);
     return 0;
@@ -1094,7 +1125,6 @@ void luaRegisterComponents(lua_State* L, SceneScript* host) {
     reg(L, host, "emplace", lCompEmplace);
     reg(L, host, "replace", lCompReplace);
     reg(L, host, "has", lHas);
-    reg(L, host, "component", lComponent);
     reg(L, host, "remove", lCompRemove);
     reg(L, host, "set_pose", lSetPose);
     reg(L, host, "get_pose", lGetPose);

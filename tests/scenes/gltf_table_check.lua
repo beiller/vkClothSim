@@ -88,7 +88,7 @@ function _on_ready(self)
 
     -- Renderable.geom must be wired to the node's own entity
     local e = spawned[colKey]
-    local rend = scene.component(e, "Renderable")
+    local rend = e:get_component("Renderable")
     t.check("spawn: Renderable.geom is self", rend and rend.geom == e,
             tostring(rend and rend.geom))
 

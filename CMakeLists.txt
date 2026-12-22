@@ -205,6 +205,7 @@ target_link_libraries(3dsim_graphics PUBLIC 3dsim_core 3dsim_ui PRIVATE glfw Vul
 
 add_library(3dsim_script STATIC
     src/script/lua_host.cpp
+    src/script/api_entity.cpp
     src/script/api_math.cpp
     src/script/api_fit.cpp
     src/script/api_components.cpp

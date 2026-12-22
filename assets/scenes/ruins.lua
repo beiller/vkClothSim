@@ -56,7 +56,7 @@ local function addCollisionInstances(geometry, poses, name, material, collisionO
             scale = { poses[i + 7], poses[i + 8], poses[i + 9] }
         })
         scene.replace(child, "Renderable", { geom = geometry, visible = false, noShadow = true })
-        if material and material ~= 0 then
+        if material then -- a null material ref is nil in handle mode
             scene.replace(child, "MaterialRef", { material = material })
         end
         scene.replace(child, "Parent", { e = root })
@@ -79,7 +79,7 @@ local function instancePiece(library, key, poses, name, noShadow, collisionOptio
     if not geometry or #poses == 0 then
         return
     end
-    local materialRef = scene.component(geometry, "MaterialRef")
+    local materialRef = geometry:get_component("MaterialRef")
     local material = materialRef and materialRef.material
     scene.instance(geometry, {
         poses = poses,

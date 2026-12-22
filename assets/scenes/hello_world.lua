@@ -10,29 +10,29 @@ spin_speed = 1.0
 function _on_ready(self)
     -- the fly camera: active=true is what makes it THE camera
     local camera = scene.entity("cam")
-    scene.emplace(camera, "Transform", { pos = { 0, 1.2, 4 } })
-    scene.emplace(camera, "Camera", { fovDeg = 50, active = true })
-    scene.attach_script(camera, "scenes/camera") -- attaches the "fly camera movement" script which gives "look" and "wasd + qe" kb movement
+    camera:emplace("Transform", { pos = { 0, 1.2, 4 } })
+    camera:emplace("Camera", { fovDeg = 50, active = true })
+    camera:attach_script("scenes/camera") -- attaches the "fly camera movement" script which gives "look" and "wasd + qe" kb movement
 
     -- attach the VR controller script (enables movement and pointing with a VR controller setup)
     local vr = scene.entity("vr")
-    scene.attach_script(vr, "scenes/vr_controller")
+    vr:attach_script("scenes/vr_controller")
 
     local light = scene.entity("light")
-    scene.emplace(light, "Transform", { pos = { 0, 3, 4 } })
-    scene.emplace(light, "PointLight", { color = { 1, 1, 1 }, intensity = 60, radius = 0.5 })
+    light:emplace("Transform", { pos = { 0, 3, 4 } })
+    light:emplace("PointLight", { color = { 1, 1, 1 }, intensity = 60, radius = 0.5 })
 
     -- the textured cube: geometry entity -> renderable ref, texture entity -> material ref
     local tex = graphics.load_texture("cloth_albedo.png", "cube_tex")
     local mat = scene.entity("mat_cube")
-    scene.emplace(mat, "Material", { baseColor = { 1, 1, 1 }, metallic = 0.1, roughness = 0.4, tex = tex })
+    mat:emplace("Material", { baseColor = { 1, 1, 1 }, metallic = 0.1, roughness = 0.4, tex = tex })
 
     self.cube = scene.entity("cube")
-    scene.emplace(self.cube, "Transform", { pos = { 0, 0, 0 } })
+    self.cube:emplace("Transform", { pos = { 0, 0, 0 } })
     local g = scene.entity()
-    scene.emplace(g, "Geometry", mesh.box({ 0.5, 0.5, 0.5 }))
-    scene.emplace(self.cube, "Renderable", { geom = g })
-    scene.emplace(self.cube, "MaterialRef", { material = mat })
+    g:emplace("Geometry", mesh.box({ 0.5, 0.5, 0.5 }))
+    self.cube:emplace("Renderable", { geom = g })
+    self.cube:emplace("MaterialRef", { material = mat })
 
     -- the ui: one window, a text line, a spin-speed slider, and the scene editor
     local win = uib.make_window("hello world", 320, 200, { 0, 1.5, 2.8 })
@@ -49,12 +49,7 @@ end
 -- runs every graphics frame
 function _animate(self, dt)
     local speed = spin_speed
-    local pose = scene.get_pose(self.cube)
-    scene.set_pose(self.cube, pose.pos, math.qmul(math.qaxis({ 0.5, 0.5, 0 }, speed * dt), pose.quat))
-end
-
--- runs every physics step
-function _physics(self, dt)
-    
+    local pose = self.cube:get_pose()
+    self.cube:set_pose(pose.pos, math.qmul(math.qaxis({ 0.5, 0.5, 0 }, speed * dt), pose.quat))
 end
 

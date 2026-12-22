@@ -27,9 +27,9 @@ local function poseIn(root, e)
     local chain = {}
     local cur = e
     while cur and cur ~= root do
-        local t = scene.component(cur, "Transform") or { pos = { 0, 0, 0 }, quat = qid(), scale = { 1, 1, 1 } }
+        local t = cur:get_component("Transform") or { pos = { 0, 0, 0 }, quat = qid(), scale = { 1, 1, 1 } }
         chain[#chain + 1] = { pos = t.pos or { 0, 0, 0 }, quat = t.quat or qid(), scale = t.scale or { 1, 1, 1 } }
-        local p = scene.component(cur, "Parent")
+        local p = cur:get_component("Parent")
         cur = p and p.e
         if cur == nil then return nil end -- reached the world root without meeting `root`
     end
@@ -49,8 +49,8 @@ end
 local function isSkinned(root, e)
     local cur = e
     while cur and cur ~= root do
-        if scene.component(cur, "Skeleton") then return true end
-        local p = scene.component(cur, "Parent")
+        if cur:get_component("Skeleton") then return true end
+        local p = cur:get_component("Parent")
         cur = p and p.e
     end
     return false
@@ -102,12 +102,12 @@ end
 -- so find_components("Geometry", root) alone finds nothing at all for compat-loaded models. Colliders follow what
 -- is drawn, which means resolving Renderable.geom, and taking the pose from the node that sits in the hierarchy.
 local function meshOf(node)
-    if scene.component(node, "Geometry") then
+    if node:get_component("Geometry") then
         return node
     end
-    local r = scene.component(node, "Renderable")
+    local r = node:get_component("Renderable")
     local g = r and r.geom
-    if g and g ~= 0 and scene.component(g, "Geometry") then
+    if g and g:get_component("Geometry") then -- a null geom ref is nil in handle mode
         return g
     end
 end
@@ -118,7 +118,7 @@ end
 --   maxRecursionDepth (10), minEdgeLength (2) - additional VHACD speed/quality controls
 --   mass (0) - >0 makes root a RigidBody carrying the hulls; 0 keeps it a static KinematicBody
 --   layer (1) - collision object layer for the body
---   filter (nil) - fn(entityName) -> bool, to keep colliders out of e.g. window glass
+--   filter (nil) - fn(entity) -> bool (the drawn node), to keep colliders out of e.g. window glass
 --   boxFallback (false) - one AABB box around a mesh that yielded no hulls. Off by default: a box around a hollow
 --     building blocks the inside too, so it is worse than no collider at all. Clean the mesh instead.
 --   bboxOnly (false) - skip VHACD and take one AABB box per mesh node. Fast and topology-proof, but it is a solid
@@ -139,17 +139,18 @@ function M.add(root, opts)
         local meshEnt = meshOf(node)
         if meshEnt and not isSkinned(root, node) and (not opts.filter or opts.filter(node)) then
             local p = poseIn(root, node)
-            local geo = scene.component(meshEnt, "Geometry")
+            local geo = meshEnt:get_component("Geometry")
             if p and geo and geo.pos then
                 local s = p.scale
                 -- bboxOnly exists to skip VHACD entirely: it is the slow part (seconds per mesh), so a caller who
                 -- only wants a rough blocker never waits for decomposition
                 local hulls = {}
                 if not opts.bboxOnly then
-                    -- keyed on the mesh entity plus the knobs that change the answer: instances of one shared mesh
-                    -- decompose once, and a second call with different settings cannot reuse the wrong hulls
+                    -- keyed on the mesh entity's id plus the knobs that change the answer: instances of one shared
+                    -- mesh decompose once, and a second call with different settings cannot reuse the wrong hulls
+                    local meshId = type(meshEnt) == "userdata" and meshEnt.id or meshEnt
                     local key = table.concat({
-                        tostring(meshEnt), opts.maxHulls or 8, opts.maxVertsPerHull or 64, opts.threshold or 0.05,
+                        meshId, opts.maxHulls or 8, opts.maxVertsPerHull or 64, opts.threshold or 0.05,
                         opts.resolution or 100000, opts.fillMode or "flood", tostring(opts.shrinkWrap ~= false),
                         opts.maxRecursionDepth or 10, opts.minEdgeLength or 2
                     }, ":")
@@ -205,7 +206,7 @@ function M.add(root, opts)
     end
 
     local body = mass > 0 and "RigidBody" or "KinematicBody"
-    local have = scene.component(root, body)
+    local have = root:get_component(body)
     local all = {}
     for _, c in ipairs(have and have.colliders or {}) do all[#all + 1] = c end -- append, never clobber
     for _, c in ipairs(cols) do all[#all + 1] = c end

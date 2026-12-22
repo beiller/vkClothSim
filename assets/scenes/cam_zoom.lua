@@ -9,7 +9,7 @@ function M.apply(cameraEntity, wheel)
     if not wheel or wheel == 0 then
         return
     end
-    local camc = scene.component(cameraEntity, "Camera")
+    local camc = cameraEntity:get_component("Camera")
     camc.fovDeg = math.max(kFovMin, math.min(kFovMax, camc.fovDeg - wheel * kDegPerTick))
 end
 

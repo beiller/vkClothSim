@@ -35,18 +35,18 @@ function _physics(self, dt)
     tick = tick + 1
     if tick == 10 or tick == 40 then
         print(string.format("DYNQ t=%d bA ecs=%s world=%s (set Qh=%s)", tick,
-            qp(scene.component(bA, "Transform").quat), qp(scene.world_pose(bA).quat), qp(Qh)))
+            qp(bA:get_component("Transform").quat), qp(scene.world_pose(bA).quat), qp(Qh)))
         print(string.format("DYNQ t=%d bB ecs=%s world=%s (set Qo=%s)", tick,
-            qp(scene.component(bB, "Transform").quat), qp(scene.world_pose(bB).quat), qp(Qo)))
+            qp(bB:get_component("Transform").quat), qp(scene.world_pose(bB).quat), qp(Qo)))
         print(string.format("DYNQ t=%d bC ecs=%s world=%s (set I={1,0,0,0})", tick,
-            qp(scene.component(bC, "Transform").quat), qp(scene.world_pose(bC).quat)))
+            qp(bC:get_component("Transform").quat), qp(scene.world_pose(bC).quat)))
     end
     if tick == 40 then
         local wA = scene.world_pose(bA).quat
         local wB = scene.world_pose(bB).quat
         local wC = scene.world_pose(bC).quat
         t.check("bA world matches set", qclose(wA, Qh))
-        t.check("bA ecs matches world", qclose(scene.component(bA, "Transform").quat, wA))
+        t.check("bA ecs matches world", qclose(bA:get_component("Transform").quat, wA))
         t.check("bB world matches set", qclose(wB, Qo))
         t.check("bC world stays identity", qclose(wC, { 1, 0, 0, 0 }))
         t.done()

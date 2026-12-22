@@ -171,6 +171,71 @@ int main() {
         bcheck("lua write-through", m["x"] == 7.f);
     }
 
+    // Direct entity URLs preserve full identity even when names are duplicated.
+    {
+        entt::registry reg;
+        const auto a = reg.create();
+        const auto b = reg.create();
+        reg.emplace<Name>(a, Name{"dup"});
+        reg.emplace<Name>(b, Name{"dup"});
+        reg.emplace<Transform>(a).pos.x = 1.f;
+        reg.emplace<Transform>(b).pos.x = 2.f;
+        const std::string au = "@" + std::to_string(entt::to_integral(a)) + ".Transform.pos";
+        const std::string bu = "@" + std::to_string(entt::to_integral(b)) + ".Transform.pos";
+        UrlRef ar, br;
+        std::string err;
+        bcheck("direct a resolves", resolveUrl(reg, au, ar, err));
+        bcheck("direct b resolves", resolveUrl(reg, bu, br, err));
+        bcheck("direct targets stay distinct",
+               ar.base && br.base && ((V3*)ar.base)->x == 1.f && ((V3*)br.base)->x == 2.f);
+        UrlRef named;
+        bcheck("duplicate name remains ambiguous", !resolveUrl(reg, "dup.Transform.pos", named, err));
+        reg.destroy(a);
+        bcheck("destroyed direct id fails", !resolveUrl(reg, au, ar, err));
+        bcheck("recycled neighbor direct id lives", resolveUrl(reg, bu, br, err));
+    }
+
+    // Entity arrays never round-trip through float, including bits above float's exact integer range.
+    {
+        entt::registry reg;
+        const auto body = reg.create();
+        constexpr uint32_t raw = 0xF1234567u;
+        const auto high = static_cast<entt::entity>(raw);
+        bcheck("precision fixture really loses bits", static_cast<uint32_t>(static_cast<float>(raw)) != raw);
+        CompField field;
+        field.name = "colliders";
+        field.isEntArr = true;
+        field.entArr = {high};
+        std::string err;
+        bcheck("exact entity array writes", compEmplace(reg, body, "RigidBody", {field}, err));
+        const auto& written = reg.get<RigidBody>(body).colliders;
+        bcheck("exact entity array reads", written.size() == 1 && written[0] == high);
+    }
+
+    // Typed script vars resolve only their active kind and entity vars retain the full value.
+    {
+        entt::registry reg;
+        const auto script = reg.create();
+        reg.emplace<Name>(script, Name{"s"});
+        LuaScript ls;
+        ls.inst = 0;
+        ls.varsTyped = true;
+        ls.varsF["target"] = 3.f;
+        ls.varKinds["target"] = ScriptVarKind::Float;
+        reg.emplace<LuaScript>(script, std::move(ls));
+        auto& mirrored = reg.get<LuaScript>(script);
+        const auto high = static_cast<entt::entity>(0xF1234567u);
+        mirrored.varsE["target"] = high;
+        mirrored.varKinds["target"] = ScriptVarKind::Entity;
+        entt::entity out = entt::null;
+        std::string err;
+        bcheck("entity var replaces numeric active kind",
+               sceneGetRef(reg, "s.LuaScript.target", out, err) && out == high);
+        float value = 0.f;
+        int count = 0;
+        bcheck("stale numeric var inactive", !sceneGet(reg, "s.LuaScript.target", &value, 1, count, err));
+    }
+
     std::printf(fails ? "FAIL\n" : "PASS\n");
     return fails;
 }

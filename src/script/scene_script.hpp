@@ -3,6 +3,7 @@
 #include "json.hpp"
 #include "math.hpp"
 #include "mesh.hpp"
+#include <cstdint>
 #include <entt/entt.hpp>
 #include <map>
 #include <string>
@@ -30,6 +31,8 @@ public:
     // dispatch sensor enter/exit events to the trigger entities' scripts (_on_trigger_enter/exit)
     void triggerEvents(const std::vector<TriggerEvent>& evs);
     float time() const { return m_time; }
+    uint64_t epoch() const { return m_epoch; }
+    bool legacyEntities() const { return m_legacyEntities; }
 
     bool loadMeshStdlib(std::string& err);
     void loadTestStdlib();
@@ -38,7 +41,12 @@ public:
     void destroyScript(int inst, int params, int onReady, int animate, int physics, int triggerEnter, int triggerExit);
     int includeModule(const std::string& relPath, std::string& err);
     static bool varStr(const entt::registry& reg, const std::string& url, std::string& out, std::string& err);
-    void setVarStr(const entt::registry& reg, const std::string& url, const std::string& val, std::string& err);
+    static bool varStrForEntity(const entt::registry& reg, entt::entity scriptEntity, const std::string& path,
+                                std::string& out, std::string& err);
+    bool setVarStr(const entt::registry& reg, const std::string& url, const std::string& val, std::string& err);
+    bool setVarValue(const entt::registry& reg, const std::string& url, int idx, std::string& err);
+    bool setVarValueForEntity(const entt::registry& reg, entt::entity scriptEntity, const std::string& path, int idx,
+                              std::string& err);
 
     static SceneScript* sSelf(lua_State* L);
     Engine& w() const { return *m_w; }
@@ -63,8 +71,11 @@ private:
     std::map<std::string, int> m_modules;
     int m_globalsRef = -1;
     float m_time = 0.0f;
+    uint64_t m_epoch = 0;
+    bool m_legacyEntities = false;
 };
 
+void luaRegisterEntity(lua_State* L, SceneScript* host);
 void luaRegisterMath(lua_State* L, SceneScript* host);
 void luaRegisterFitTable(lua_State* L, SceneScript* host);
 void luaRegisterComponents(lua_State* L, SceneScript* host);

@@ -99,9 +99,9 @@ local function release()
         if kinGrab.origParent then
             scene.add_child(kinGrab.origParent, kinGrab.body, { keepWorld = true })
         else
-            local at = scene.component(handAnchor, "Transform")
-            local rt = scene.component(rootH, "Transform")
-            local bt = scene.component(kinGrab.body, "Transform")
+            local at = handAnchor:get_component("Transform")
+            local rt = rootH:get_component("Transform")
+            local bt = kinGrab.body:get_component("Transform")
             scene.replace(kinGrab.body, "Transform", {
                 pos = math.vadd(math.vadd(rt.pos, math.qrot(rt.quat, at.pos)),
                                math.qrot(math.qmul(rt.quat, at.quat), bt.pos)),
@@ -125,13 +125,13 @@ local function walk(dt)
     if sx * sx + sy * sy < kDead * kDead then
         return
     end
-    local q = scene.component(headH, "Transform").quat
+    local q = headH:get_component("Transform").quat
     local fwd = math.qrot(q, {0, 0, -1})
     local rgt = math.qrot(q, {1, 0, 0})
     fwd[2] = 0
     rgt[2] = 0
     local d = math.vadd(math.vscale(math.vnorm(fwd), sy), math.vscale(math.vnorm(rgt), sx))
-    local p = scene.component(rootH, "Transform").pos
+    local p = rootH:get_component("Transform").pos
     scene.replace(rootH, "Transform", { pos = {p[1] + d[1] * kSpeed * dt, 0, p[3] + d[3] * kSpeed * dt} })
 end
 
@@ -177,7 +177,7 @@ local function grab()
         return
     end
     if trig > 0.5 then
-        local rootPos = scene.component(rootH, "Transform").pos
+        local rootPos = rootH:get_component("Transform").pos
         local aimPos = scene.get(ctrlH, "ControllerInput.aim_pos")
         local aimWorld = {rootPos[1] + aimPos[1], rootPos[2] + aimPos[2], rootPos[3] + aimPos[3]}
         local aq = {
@@ -208,8 +208,8 @@ local function grab()
         elseif hit and hit.entity and isKinematic(hit.entity) then
             -- parent in place: the local pose is frozen relative to the anchor, so the
             -- body follows the hand as the anchor moves (kinematic pose = parent chain)
-            local ct = scene.component(hit.entity, "Transform")
-            local pp = scene.component(hit.entity, "Parent")
+            local ct = hit.entity:get_component("Transform")
+            local pp = hit.entity:get_component("Parent")
             kinGrab = {
                 body = hit.entity,
                 origParent = pp and pp.e or nil,
@@ -225,7 +225,7 @@ end
 -- pose of the beam (box centered on the aim ray) in the grip's frame: the aim and grip poses
 -- share the vr root's frame, so the local transform is grip^-1 * aim
 local function laserPoseInGrip(ctrl)
-    local grip = scene.component(ctrl, "Transform")
+    local grip = ctrl:get_component("Transform")
     local gripInv = math.qinv(grip.quat)
     local aimPos = scene.get(ctrl, "ControllerInput.aim_pos")
     local aimQ = {scene.get(ctrl, "ControllerInput.aim_qx"), scene.get(ctrl, "ControllerInput.aim_qy"), scene.get(ctrl, "ControllerInput.aim_qz"),

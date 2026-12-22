@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <stdexcept>
 #include <vector>
@@ -30,52 +31,69 @@ std::string resolveFile(const std::string& p) {
     return std::filesystem::exists(p) ? p : exeDir() + "/../" + p;
 }
 
+entt::entity jsonEntityId(const json& value, const std::string& p, const std::string& what) {
+    if (!value.is_number_integer())
+        fail(p, what + ": entity ids must be integers");
+    const int64_t id = value.get<int64_t>();
+    if (id < 0 || static_cast<uint64_t>(id) > std::numeric_limits<uint32_t>::max())
+        fail(p, what + ": entity id is outside the unsigned 32-bit range");
+    return static_cast<entt::entity>(static_cast<uint32_t>(id));
+}
+
 void addComponents(entt::registry& reg, entt::entity e, const json& cj, const std::string& p, const std::string& what) {
     for (const auto& [tn, fj] : cj.items()) {
+        const CompReg* comp = compFor(tn);
+        const TypeDesc* type = comp ? comp->desc : nullptr;
         CompFields fields;
         for (const auto& [fn, fv] : fj.items()) {
+            const FieldDesc* desc = type ? findField(type, fn) : nullptr;
             CompField f;
             f.name = fn;
+            f.n = static_cast<int>(fv.is_array() ? fv.size() : 1);
             if (fv.is_number() || fv.is_boolean()) {
                 f.v[0] = fv.is_boolean() ? (fv.get<bool>() ? 1.0f : 0.0f) : fv.get<float>();
                 f.n = 1;
-                if (fv.is_number() && fv.is_number_integer()) {
+                if (fv.is_number_integer() && desc && desc->kind == FieldKind::Ref) {
                     f.hasEnt = true;
-                    f.ent = (entt::entity)fv.get<int64_t>();
+                    f.ent = jsonEntityId(fv, p, what + " field '" + fn + "'");
                 }
             } else if (fv.is_array()) {
-                f.n = (int)fv.size();
+                if (fv.empty()) {
+                    f.isEmptyArr = true;
+                    fields.push_back(std::move(f));
+                    continue;
+                }
                 bool anyStr = false, anyNum = false;
                 for (const auto& el : fv) {
-                    if (el.is_string())
+                    if (el.is_string()) {
                         anyStr = true;
-                    else if (el.is_number())
+                        f.strArr.push_back(el.get<std::string>());
+                    } else if (el.is_number()) {
                         anyNum = true;
-                    else
+                        if (desc && desc->kind == FieldKind::EntArr)
+                            f.entArr.push_back(jsonEntityId(el, p, what + " field '" + fn + "'"));
+                        else
+                            f.arr.push_back(el.get<float>());
+                    } else {
                         fail(p, what + " field '" + fn + "': values must be numbers or entity-name strings");
+                    }
                 }
                 if (anyStr && anyNum)
                     fail(p, what + " field '" + fn + "': cannot mix numbers and entity-name strings");
-                if (anyStr) {
+                if (anyStr)
                     f.isStrArr = true;
-                    for (const auto& el : fv)
-                        f.strArr.push_back(el.get<std::string>());
-                } else if (fv.size() <= 4) {
+                else if (desc && desc->kind == FieldKind::EntArr)
+                    f.isEntArr = true;
+                else
                     f.isArr = true;
-                    for (size_t i = 0; i < fv.size(); ++i)
-                        f.v[i] = fv[i].get<float>();
-                } else {
-                    f.isArr = true;
-                    for (size_t i = 0; i < fv.size(); ++i)
-                        f.arr.push_back(fv[i].get<float>());
-                }
             } else if (fv.is_string()) {
                 f.isStr = true;
                 f.str = fv.get<std::string>();
+                f.n = 0;
             } else {
                 fail(p, what + " field '" + fn + "': expected a number, boolean, string, or array");
             }
-            fields.push_back(f);
+            fields.push_back(std::move(f));
         }
         std::string err;
         if (!compEmplace(reg, e, tn, fields, err))

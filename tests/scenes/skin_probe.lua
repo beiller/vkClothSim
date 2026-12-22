@@ -3,7 +3,7 @@
 function _on_ready()
     local skel = scene.entity("probe_skel")
     scene.replace(skel, "Skeleton", { boneNames = { "armA", "armB", "hand" } })
-    local comp = scene.component(skel, "Skeleton")
+    local comp = skel:get_component("Skeleton")
     local nb = comp and comp.boneNames and #comp.boneNames or -1
     print("skin probe: skeleton = " .. tostring(skel ~= nil) .. " boneNames readback = " .. tostring(nb) .. " (expect 3)")
     local g = scene.entity()
@@ -14,7 +14,7 @@ function _on_ready()
         weights = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 },
     })
     print("skin probe: geometry replace = " .. tostring(ok) .. " " .. tostring(err))
-    local comp = scene.component(g, "Geometry")
+    local comp = g:get_component("Geometry")
     local nj = comp and comp.joints and #comp.joints or -1
     local nw = comp and comp.weights and #comp.weights or -1
     print("skin probe: readback joints = " .. tostring(nj) .. " weights = " .. tostring(nw) .. " (expect 16/16)")

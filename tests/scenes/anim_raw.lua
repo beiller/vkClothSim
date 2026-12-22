@@ -19,7 +19,7 @@ end
 local done_ = false
 function _animate(dt)
     if done_ then return end
-    local p = scene.component(playerE, "AnimationPlayer")
+    local p = playerE:get_component("AnimationPlayer")
     if not p or not p.time then return end
     if p.time < 0.49 or p.time > 0.51 then return end
     local pose = scene.get_pose("anim_target")

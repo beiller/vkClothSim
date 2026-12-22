@@ -20,7 +20,7 @@ function _on_ready(self)
     scene.replace(scene.get_entity("env"), "Environment", { tex = graphics.load_texture("fly-studio-03_1K.exr", "env2") })
 
     -- minimal verdict: the texture ops above must have produced live entities (requires graphics)
-    local tp = scene.component(scene.get_entity("tex_png"), "Texture")
+    local tp = scene.get_entity("tex_png"):get_component("Texture")
     t.check("png tex loaded", tp and tp.path == "cloth_albedo.png", tp and tp.path or "nil")
     -- GPUTexture is not Lua-visible; render_texture errors on failure, so the named entity existing is the check
     t.check("rt created", scene.get_entity("rt"))

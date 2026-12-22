@@ -22,7 +22,7 @@ function _on_ready(self)
     scene.replace(blocker, "KinematicBody", { colliders = { col } })
 
     local win = uib.make_window("t", 200, 200, { 0, 2, -3 }) -- layer-2 canvas slab behind the blocker
-    canvas = scene.component(win, "UIWindow").canvas
+    canvas = win:get_component("UIWindow").canvas
 
     local s = scene.entity()
     scene.attach_script(s, "scenes/vr_controller")
@@ -32,13 +32,13 @@ function _physics(self, dt)
     tick = tick + 1
     if tick == 3 then -- grab lands on the first ticks after the anchor exists
         anchor = scene.get_entity("hand anchor")
-        local cp = scene.component(canvas, "Parent")
+        local cp = canvas:get_component("Parent")
         t.check("window (layer 2) is grabbed", cp and cp.e == anchor)
-        t.check("blocker (layer 1) is ignored", scene.component(blocker, "Parent") == nil)
+        t.check("blocker (layer 1) is ignored", blocker:get_component("Parent") == nil)
         scene.set("controller R.ControllerInput.trigger_0", 0) -- release
     end
     if tick == 10 then
-        t.check("release unparents the window", scene.component(canvas, "Parent") == nil)
+        t.check("release unparents the window", canvas:get_component("Parent") == nil)
         local y = scene.world_pose(canvas).pos[2]
         t.check("window pose preserved after release (y~2)", math.abs(y - 2) < 0.01, tostring(y))
         t.done()

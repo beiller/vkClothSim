@@ -12,7 +12,6 @@ Do not edit by hand; re-run the generator after API changes. Every function must
   - [`scene.emplace(e: entity, type: string, fields?: table)`](#sceneemplacee-entity-type-string-fields-table)
   - [`scene.replace(e: entity, type: string, fields?: table)`](#scenereplacee-entity-type-string-fields-table)
   - [`scene.has(e: entity, type: string) -> bool`](#scenehase-entity-type-string---bool)
-  - [`scene.component(e: entity, type: string) -> table|nil`](#scenecomponente-entity-type-string---tablenil)
   - [`scene.remove(e: entity, type: string)`](#sceneremovee-entity-type-string)
   - [`scene.set_pose(e: entity|string, pos: vec3, quat: quat)`](#scenesetposee-entitystring-pos-vec3-quat-quat)
   - [`scene.get_pose(e: entity|string) -> table`](#scenegetposee-entitystring---table)
@@ -31,8 +30,9 @@ Do not edit by hand; re-run the generator after API changes. Every function must
   - [`scene.attach_script(e: entity, file: string, params?: table) -> table|nil`](#sceneattachscripte-entity-file-string-params-table---tablenil)
   - [`scene.destroy(e: entity)`](#scenedestroye-entity)
   - [`scene.add_child(parent: entity, child: entity, opts?: table)`](#sceneaddchildparent-entity-child-entity-opts-table)
-  - [`scene.set(target: entity|string, field: string, value: number|table|string)`](#scenesettarget-entitystring-field-string-value-numbertablestring)
-  - [`scene.get(target: entity|string, field?: string) -> number|vec3|vec4|string`](#scenegettarget-entitystring-field-string---numbervec3vec4string)
+  - [`scene.handle(target: entity|int|string|nil) -> entity|nil`](#scenehandletarget-entityintstringnil---entitynil)
+  - [`scene.set(target: entity|string, fieldOrValue: string|number|table|entity|nil, value?: number|table|string|entity|nil)`](#scenesettarget-entitystring-fieldorvalue-stringnumbertableentitynil-value-numbertablestringentitynil)
+  - [`scene.get(target: entity|string, field?: string) -> number|vec3|vec4|string|entity|nil`](#scenegettarget-entitystring-field-string---numbervec3vec4stringentitynil)
   - [`scene.time() -> number`](#scenetime---number)
   - [`scene.fields(type: string) -> table`](#scenefieldstype-string---table)
   - [`scene.scenes() -> table`](#scenescenes---table)
@@ -85,6 +85,27 @@ Do not edit by hand; re-run the generator after API changes. Every function must
   - [`input.cursor_center() -> x, y`](#inputcursorcenter---x-y)
 - [animation](#animation)
   - [`animation.retarget(srcClip: entity, dstNs: string, hipPosScale?: number, keepWorld?: bool) -> newClipEntity`](#animationretargetsrcclip-entity-dstns-string-hipposscale-number-keepworld-bool---newclipentity)
+- [entity handles](#entity-handles)
+  - [`e:is_valid() -> bool`](#eisvalid---bool)
+  - [`e:get_component(type: string) -> table|nil`](#egetcomponenttype-string---tablenil)
+  - [`e:has_component(type: string) -> bool`](#ehascomponenttype-string---bool)
+  - [`e:get_components() -> string[]`](#egetcomponents---string)
+  - [`e:get_name() -> string|nil`](#egetname---stringnil)
+  - [`e:get_parent() -> entity|nil`](#egetparent---entitynil)
+  - [`e:get_children() -> entity[]`](#egetchildren---entity)
+  - [`e:destroy()`](#edestroy)
+  - [`e:add_child(child: entity, opts?: table)`](#eaddchildchild-entity-opts-table)
+  - [`e:emplace(type: string, fields?: table)`](#eemplacetype-string-fields-table)
+  - [`e:replace(type: string, fields?: table)`](#ereplacetype-string-fields-table)
+  - [`e:remove_component(type: string)`](#eremovecomponenttype-string)
+  - [`e:get_pose() -> table`](#egetpose---table)
+  - [`e:set_pose(pos: vec3, quat: quat)`](#esetposepos-vec3-quat-quat)
+  - [`e:get_world_pose() -> table`](#egetworldpose---table)
+  - [`e:attach_script(file: string, params?: table) -> table|nil`](#eattachscriptfile-string-params-table---tablenil)
+  - [`e:get_script() -> table|nil`](#egetscript---tablenil)
+  - [`e:find_components(component: string) -> entity[]`](#efindcomponentscomponent-string---entity)
+  - [`e:get(field: string) -> number|table|string|entity|nil`](#egetfield-string---numbertablestringentitynil)
+  - [`e:set(field: string, value: number|table|string|entity|nil)`](#esetfield-string-value-numbertablestringentitynil)
 - [components (emplace / replace)](#components-emplace--replace)
   - [Transform](#transform)
   - [Bind](#bind)
@@ -137,18 +158,18 @@ Do not edit by hand; re-run the generator after API changes. Every function must
   - [RenderSettings](#rendersettings)
   - [PhysicsSettings](#physicssettings)
 - [script hooks (attached modules)](#script-hooks-attached-modules)
-  - [`inst` — per-attach instance table passed as self to every hook; fields: entity (the attached entity), params (the table passed to scene.attach_script, when given); its __index metatable is the module, so module functions act as methods and inst fields hold per-instance state](#inst--per-attach-instance-table-passed-as-self-to-every-hook-fields-entity-the-attached-entity-params-the-table-passed-to-sceneattachscript-when-given-its-index-metatable-is-the-module-so-module-functions-act-as-methods-and-inst-fields-hold-per-instance-state)
+  - [`inst` — per-attach instance table passed as self to every hook; fields: entity (the attached entity handle), params (the table passed to scene.attach_script, when given); its __index metatable is the module, so module functions act as methods and inst fields hold per-instance state](#inst--per-attach-instance-table-passed-as-self-to-every-hook-fields-entity-the-attached-entity-handle-params-the-table-passed-to-sceneattachscript-when-given-its-index-metatable-is-the-module-so-module-functions-act-as-methods-and-inst-fields-hold-per-instance-state)
   - [`_on_ready(inst)`](#onreadyinst)
   - [`_animate(inst, dt)`](#animateinst-dt)
   - [`_physics(inst, dt)`](#physicsinst-dt)
-  - [`_on_trigger_enter(inst, other)`](#ontriggerenterinst-other)
-  - [`_on_trigger_exit(inst, other)`](#ontriggerexitinst-other)
+  - [`_on_trigger_enter(inst, other: entity)`](#ontriggerenterinst-other-entity)
+  - [`_on_trigger_exit(inst, other: entity)`](#ontriggerexitinst-other-entity)
 
 ## scene
 
 ### `scene.entity(name?: string) -> entity`
 
-create a new empty entity and return its id. With `name` it is also registered under that world name (looked up by scene.get_entity, used in URLs and spawn ref resolution). An entity does nothing until components are emplaced on it; destroy it with scene.destroy.
+create a new empty entity and return its handle. With `name` it is also registered under that world name (looked up by scene.get_entity, used in URLs and spawn ref resolution). An entity does nothing until components are emplaced on it; destroy it with scene.destroy.
 
 ```lua
 local e = scene.entity("hero")
@@ -156,7 +177,7 @@ local e = scene.entity("hero")
 
 ### `scene.emplace(e: entity, type: string, fields?: table)`
 
-create (or replace) component `type` on e from a field table; see the Component Reference below for valid types and fields. Omitted fields take their C++ defaults; an unknown type or malformed field is an error. A Geometry table may additionally carry "shapes" = an array of shape-key tables {name, pos, nrm?, uv?, idx?}. Returns nothing - read the result back with scene.component(e, type).
+create (or replace) component `type` on e from a field table; see the Component Reference below for valid types and fields. Omitted fields take their C++ defaults; an unknown type or malformed field is an error. A Geometry table may additionally carry "shapes" = an array of shape-key tables {name, pos, nrm?, uv?, idx?}. Returns nothing - read the result back with e:get_component(type).
 
 ```lua
 local e = scene.entity()
@@ -171,19 +192,9 @@ like scene.emplace, but the component must already exist on e (error otherwise);
 
 true if e carries component `type` (a reflected component name such as "Transform" or "RigidBody"); false for unknown types.
 
-### `scene.component(e: entity, type: string) -> table|nil`
-
-a live view of component `type` on e (nil when absent). Reads resolve on every access, so the view always sees current values; writes go straight into the component and require it to already exist (create it with scene.emplace/replace first). The view is not a copy - do not keep it alive across scene.destroy calls. Unknown types are an error; engine-state types (e.g. "KeyboardInput") are reported as such. vec3 fields read as {x,y,z}, quats as {x,y,z,w}.
-
-```lua
-local t = scene.component(e, "Transform")
-print(t.pos[1])        -- live x position
-t.quat = {0, 0, 0, 1}  -- write-through (component must exist)
-```
-
 ### `scene.remove(e: entity, type: string)`
 
-remove component `type` from e; errors if the type is unknown or the component is absent. Any live views of it become invalid afterwards.
+remove component `type` from e; errors if the type is unknown or the component is absent. Existing views read nil for the removed component and error on writes; re-emplacing the same type makes those views live again.
 
 ### `scene.set_pose(e: entity|string, pos: vec3, quat: quat)`
 
@@ -220,7 +231,7 @@ add mesh to the skinned-mesh list of skeleton skel so it is posed by the same bo
 
 ### `scene.spawn(tbl: table, parent?: entity|string) -> table`
 
-materialize a name->node map into live entities in one call. Each node is a component-name -> field-table map (e.g. {Transform = {...}, RigidBody = {...}}); the map key becomes the world name (suffixed "#2", "#3", ... when the name is already taken), and "Name" keys inside a node are ignored. Refs: an integer is used as-is; a string resolves against this spawn's names first, then world names. A Renderable without "geom" defaults to the node's own Geometry. `parent` (entity or name, must have a Transform) parents every root node that has no Parent of its own. Returns the name->entity map.
+materialize a name->node map into live entities in one call. Each node is a component-name -> field-table map (e.g. {Transform = {...}, RigidBody = {...}}); the map key becomes the world name (suffixed "#2", "#3", ... when the name is already taken), and "Name" keys inside a node are ignored. Refs: a handle or integer id is used as-is; a string resolves against this spawn's names first, then world names. A Renderable without "geom" defaults to the node's own Geometry. `parent` (entity or name, must have a Transform) parents every root node that has no Parent of its own. Returns the name->entity map.
 
 ```lua
 local e = scene.spawn({
@@ -276,13 +287,17 @@ destroy e and its whole subtree (all components, world names released). Errors w
 
 reparent child under parent (parent needs a Transform; replaces any existing Parent on child). With opts.keepWorld = true the child's local pose is re-expressed first so its world position does not change.
 
-### `scene.set(target: entity|string, field: string, value: number|table|string)`
+### `scene.handle(target: entity|int|string|nil) -> entity|nil`
 
-set a reflected field. Two forms: (entity, "field", value) writes one component field on an entity, or ("Name.Component.field", value) walks a URL to a scalar/vec3/quat/color field; ("name.LuaScript.var", string) sets a script variable. `value` is a number, an array of up to 4 numbers (pos/quat/color), or a string for LuaScript targets. Errors on unknown names or fields.
+return the interned handle for an entity, legacy integer id, or world name; nil for nil, the null entity, or an unknown name. Unlike scene.get_entity, integer input may be stale so the resulting handle can be inspected with is_valid().
 
-### `scene.get(target: entity|string, field?: string) -> number|vec3|vec4|string`
+### `scene.set(target: entity|string, fieldOrValue: string|number|table|entity|nil, value?: number|table|string|entity|nil)`
 
-read a reflected field. (entity, "field") reads one component field; ("Name.Component.field") walks a URL; ("name.LuaScript.var") reads a script variable as a string. Returns a scalar for 1-component fields, {x,y,z} for vec3/color, {x,y,z,w} for quats, or the string itself for LuaScript targets. Errors on unknown names or fields.
+set a reflected field or script variable. Two forms: (entity, "Component.field", value) writes one field, or ("Name.Component.field", value) walks a URL. Numeric, vec3/quat/color, string, entity-ref, and supported LuaScript var values are accepted; explicit nil clears a ref or script var. LuaScript writes update the module immediately. Errors on unknown names, fields, or unsupported types.
+
+### `scene.get(target: entity|string, field?: string) -> number|vec3|vec4|string|entity|nil`
+
+read a reflected field or script variable. (entity, "Component.field") reads one field; ("Name.Component.field") walks a URL. Returns a scalar for 1-component fields, {x,y,z} for vec3/color, {x,y,z,w} for quats, a handle or nil for entity refs, and the stored value for LuaScript targets. Errors on unknown names, fields, or inactive vars.
 
 ### `scene.time() -> number`
 
@@ -306,7 +321,7 @@ the error message from the last failed scene load, or "" when the last load succ
 
 ### `scene.animate(target, field, keys, opts?) -> entity`
 
-keyframe animation built from a generated clip + player. target = named entity, name string, or an array of them (one track per target, shared clock); field = "Component.field"; keys = array of {t = seconds, v = number|{n1..n4}} sorted by t (all keys must carry the same value count 1/3/4); opts = {loop = 0 once, 1 loop (default), 2 pingpong; speed = number (default 1); playing = bool (default true)}. Returns the AnimationPlayer entity - control it with scene.component(player, "AnimationPlayer") or destroy it to stop.
+keyframe animation built from a generated clip + player. target = entity handle/id, name string, or an array of them (one track per target, shared clock); field = "Component.field"; keys = array of {t = seconds, v = number|{n1..n4}} sorted by t (all keys must carry the same value count 1/3/4); opts = {loop = 0 once, 1 loop (default), 2 pingpong; speed = number (default 1); playing = bool (default true)}. Returns the AnimationPlayer entity - control it with player:get_component("AnimationPlayer") or destroy it to stop.
 
 ```lua
 local p = scene.animate("cube", "Transform.pos", {
@@ -476,7 +491,7 @@ the next UI layout order number. Call it once per widget you create and store it
 
 ### `ui.fire_button(url: string)`
 
-call the function named by a "name.LuaScript.fn" URL - the headless stand-in for a button click or widget change (used by tests). The URL may carry one literal argument, "name.LuaScript.fn(3)" or "fn(kind)": it arrives as the first parameter, ahead of the widget entity, so a grid of N buttons needs one function rather than N wrappers that only say which cell was pressed.
+call the function named by a "name.LuaScript.fn" URL - the headless stand-in for a button click or widget change (used by tests). The URL may carry one literal argument, "name.LuaScript.fn(3)" or "fn(kind)": it arrives as the first parameter, ahead of the widget entity, so a grid of N buttons needs one function rather than N wrappers that only say which cell was pressed. The widget entity is a handle; it is nil for ui.fire_button, without changing the callback's argument positions.
 
 ### `ui.theme(o [, canvas])`
 
@@ -525,6 +540,90 @@ warp the window cursor to the middle of the window and return that position in w
 ### `animation.retarget(srcClip: entity, dstNs: string, hipPosScale?: number, keepWorld?: bool) -> newClipEntity`
 
 bake an external clip into a target rig's namespace: translation tracks are re-anchored from the source bone's rest space onto the target bone's rest (delta x world-scale ratio, Y additionally x the common-joint height ratio), so playback's absolute writes land correctly; rotation and scale pass through unchanged. hipPosScale (default 1) is an artist knob scaling the Hips track's delta for rigs whose collapse depth still reads wrong after the proportion correction. keepWorld (default false) skips the re-anchoring and copies translations verbatim: for a clip authored on the very rig that plays it, the keyframes are already in that rig's bone space and the source file's rest is just another export convention, so re-anchoring onto it moves the character. Tracks whose source or target bone is missing are dropped (warned). Rests are read at call time - run before any animation has written the bones.
+
+## entity handles
+
+_Full `3dsim.Entity` userdata. Handles are non-owning, read-only, interned per Lua state; `.id` is the full integer identity. Existing scene functions also accept legacy integer IDs._
+
+### `e:is_valid() -> bool`
+
+true only while this exact handle's scene epoch and full entity generation are live. Destroyed, recycled, and previous-scene handles return false.
+
+### `e:get_component(type: string) -> table|nil`
+
+return a live view of component `type` (nil when absent). Reads resolve on every access and writes go straight into the component; vector/quat/array reads are snapshots. Absent-component writes and destroyed/recycled entity views error. Unknown and engine-state types are rejected.
+
+### `e:has_component(type: string) -> bool`
+
+delegate to scene.has; unknown component types return false.
+
+### `e:get_components() -> string[]`
+
+delegate to scene.components for the reflected component names.
+
+### `e:get_name() -> string|nil`
+
+delegate to scene.name; entities without a world name return nil.
+
+### `e:get_parent() -> entity|nil`
+
+return the direct parent handle, nil when unparented, or an error when the stored parent is stale.
+
+### `e:get_children() -> entity[]`
+
+return a fresh array of direct children sorted by full entity integral; grandchildren are excluded and mutating the array does not change the hierarchy.
+
+### `e:destroy()`
+
+delegate to scene.destroy; destroying an already-stale handle in the same scene is a no-op, and a previous-scene handle is rejected before it can affect a recycled id.
+
+### `e:add_child(child: entity, opts?: table)`
+
+delegate to scene.add_child with e as the parent.
+
+### `e:emplace(type: string, fields?: table)`
+
+delegate to scene.emplace.
+
+### `e:replace(type: string, fields?: table)`
+
+delegate to scene.replace.
+
+### `e:remove_component(type: string)`
+
+delegate to scene.remove.
+
+### `e:get_pose() -> table`
+
+delegate to scene.get_pose.
+
+### `e:set_pose(pos: vec3, quat: quat)`
+
+delegate to scene.set_pose.
+
+### `e:get_world_pose() -> table`
+
+delegate to scene.world_pose.
+
+### `e:attach_script(file: string, params?: table) -> table|nil`
+
+delegate to scene.attach_script.
+
+### `e:get_script() -> table|nil`
+
+delegate to scene.get_script.
+
+### `e:find_components(component: string) -> entity[]`
+
+delegate to scene.find_components with e as root.
+
+### `e:get(field: string) -> number|table|string|entity|nil`
+
+delegate to the entity form of scene.get.
+
+### `e:set(field: string, value: number|table|string|entity|nil)`
+
+delegate to the entity form of scene.set.
 
 ## components (emplace / replace)
 
@@ -1149,7 +1248,7 @@ global physics solver steps (emplace on a marker entity): velocitySteps/position
 
 _A `.lua` file attached via `scene.attach_script(e, file, params)` must return a table (the module). The engine calls its hooks with a per-attach instance table as `self`._
 
-### `inst` — per-attach instance table passed as self to every hook; fields: entity (the attached entity), params (the table passed to scene.attach_script, when given); its __index metatable is the module, so module functions act as methods and inst fields hold per-instance state
+### `inst` — per-attach instance table passed as self to every hook; fields: entity (the attached entity handle), params (the table passed to scene.attach_script, when given); its __index metatable is the module, so module functions act as methods and inst fields hold per-instance state
 
 ### `_on_ready(inst)`
 
@@ -1163,10 +1262,10 @@ called every frame with the frame delta time in seconds
 
 called every physics tick (fixed rate, default 60 Hz, --phys-hz) before the Jolt step, with the tick dt; the place to write kinematic poses
 
-### `_on_trigger_enter(inst, other)`
+### `_on_trigger_enter(inst, other: entity)`
 
-called when a body enters this entity's sensor volume (KinematicBody.sensor = true); other is the entering entity; edge-triggered, once per entry
+called when a body enters this entity's sensor volume (KinematicBody.sensor = true); other is the entering entity handle; edge-triggered, once per entry
 
-### `_on_trigger_exit(inst, other)`
+### `_on_trigger_exit(inst, other: entity)`
 
-called when a body leaves that sensor volume
+called when a body leaves that sensor volume; other is the exiting entity handle

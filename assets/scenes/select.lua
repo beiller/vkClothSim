@@ -40,7 +40,7 @@ end
 -- aim ray from the right controller: origin = vr root + aim pos, dir = aim -z (aim poses are in
 -- the vr root's frame, same construction as the grab code in vr_controller.lua)
 local function aimRay()
-    local rp = scene.component(rootH, "Transform").pos
+    local rp = rootH:get_component("Transform").pos
     local ap = scene.get(ctrlH, "ControllerInput.aim_pos")
     local aq = {scene.get(ctrlH, "ControllerInput.aim_qx"), scene.get(ctrlH, "ControllerInput.aim_qy"),
                 scene.get(ctrlH, "ControllerInput.aim_qz"), scene.get(ctrlH, "ControllerInput.aim_qw")}
@@ -53,10 +53,10 @@ local function usable(hit)
         return nil
     end
     local e = hit.entity
-    if scene.has(e, "KinematicBody") and scene.component(e, "KinematicBody").layer == selLayer then
+    if scene.has(e, "KinematicBody") and e:get_component("KinematicBody").layer == selLayer then
         return e
     end
-    if scene.has(e, "RigidBody") and scene.component(e, "RigidBody").layer == selLayer then
+    if scene.has(e, "RigidBody") and e:get_component("RigidBody").layer == selLayer then
         return e
     end
     return nil
@@ -64,14 +64,14 @@ end
 
 -- the tab's "select layer" slider (change_url passes the widget entity)
 function onLayerChange(w)
-    selLayer = scene.component(w, "UISliderI").value
+    selLayer = w:get_component("UISliderI").value
 end
 
 -- a raycast hits the window's canvas body; the widget tree hangs off the UIWindow entity
 local function windowEntity(e)
     if scene.has(e, "UICanvas") then
         for _, w in ipairs(scene.find_components("UIWindow")) do
-            local u = scene.component(w, "UIWindow")
+            local u = w:get_component("UIWindow")
             if u.canvas == e then
                 return w
             end
@@ -82,7 +82,7 @@ end
 
 local function labelOf(e)
     for _, comp in ipairs(scene.components(e)) do
-        local c = scene.component(e, comp)
+        local c = e:get_component(comp)
         if c and c.label then
             return c.label
         end
@@ -90,11 +90,12 @@ local function labelOf(e)
     return "widget"
 end
 
--- parent -> children map over the window's widget subtree (entities are integers: valid table keys)
+-- parent -> children map over the window's widget subtree (entity handles are canonical while
+-- referenced, so they are valid table keys)
 local function childMap(all)
     local m = {}
     for _, d in ipairs(all) do
-        local p = scene.component(d, "Parent")
+        local p = d:get_component("Parent")
         if p and p.e then
             local kids = m[p.e]
             if not kids then
@@ -118,7 +119,7 @@ local function buildChildTree(parent, e, map, skip, budget)
         return out, false
     end
     table.sort(kids, function(a, b)
-        local wa, wb = scene.component(a, "UIWidget"), scene.component(b, "UIWidget")
+        local wa, wb = a:get_component("UIWidget"), b:get_component("UIWidget")
         return (wa and wa.order or 0) < (wb and wb.order or 0)
     end)
     for _, c in ipairs(kids) do
@@ -189,7 +190,7 @@ local function rebuildTab()
         return
     end
     local win = windowEntity(sel)
-    local u = scene.component(win, "UIWindow") -- nil for non-window layer-2 bodies (e.g. pins)
+    local u = win:get_component("UIWindow") -- nil for non-window layer-2 bodies (e.g. pins)
     local head = (u and u.title) or scene.name(win) or "body"
     tabKids[#tabKids + 1] = uib.text(tabEnt, u and (head .. " (window)") or head)
     if scene.has(sel, "RigidBody") then -- pin button: rigid bodies only
@@ -237,7 +238,7 @@ local function startGrab(mx, my, e, hitPos)
     end
     local a = scene.entity("mouse anchor")
     scene.replace(a, "Transform", { pos = r.origin }) -- identity quat: the body's orientation never changes
-    local pp = scene.component(e, "Parent")
+    local pp = e:get_component("Parent")
     grab = { body = e, anchor = a, origParent = pp and pp.e or nil,
              dist = math.vlen(math.vsub(hitPos, r.origin)), dir0 = r.dir }
     scene.add_child(a, e, { keepWorld = true })
@@ -248,12 +249,12 @@ local function releaseGrab()
     local g = grab
     grab = nil
     input.mouse_grabbed(false)
-    if not scene.component(g.body, "Transform") then -- destroyed mid-grab: just drop the anchor
+    if not g.body:get_component("Transform") then -- destroyed mid-grab: just drop the anchor
         scene.destroy(g.anchor)
         return
     end
-    local at = scene.component(g.anchor, "Transform")
-    local bt = scene.component(g.body, "Transform")
+    local at = g.anchor:get_component("Transform")
+    local bt = g.body:get_component("Transform")
     if g.origParent then
         scene.add_child(g.origParent, g.body, { keepWorld = true })
     else
@@ -280,7 +281,7 @@ end
 -- the ragdoll demo window (match by title; the entity name is an opaque win_<seq>)
 local function findWin()
     for _, e in ipairs(scene.find_components("UIWindow")) do
-        if scene.component(e, "UIWindow").title == "ragdoll demo" then
+        if e:get_component("UIWindow").title == "ragdoll demo" then
             return e
         end
     end
@@ -302,7 +303,7 @@ function _physics(self, dt)
         end
     end
     -- a destroyed selection reads as no Transform: drop it
-    if sel and scene.component(sel, "Transform") == nil then
+    if sel and sel:get_component("Transform") == nil then
         setSelection(nil)
     end
 
@@ -312,7 +313,7 @@ function _physics(self, dt)
         mouseH = scene.get_entity("mouse")
     end
     if mouseH then
-        local mv = scene.component(mouseH, "MouseInput")
+        local mv = mouseH:get_component("MouseInput")
         local lmb = mv.button_0
         if grab then
             -- drive the anchor to the cursor ray at the grab depth, relative to where it was on press
@@ -322,7 +323,7 @@ function _physics(self, dt)
                     pos = math.vadd(r.origin, math.vsub(math.vscale(r.dir, grab.dist),
                                                         math.vscale(grab.dir0, grab.dist))) })
             end
-            if not lmb or not scene.component(grab.body, "Transform") then
+            if not lmb or not grab.body:get_component("Transform") then
                 releaseGrab()
             end
         elseif lmb and not prevLmb then
@@ -362,7 +363,7 @@ function _physics(self, dt)
         return
     end
     -- a destroyed selection reads as no Transform: drop it
-    if sel and scene.component(sel, "Transform") == nil then
+    if sel and sel:get_component("Transform") == nil then
         setSelection(nil)
     end
 

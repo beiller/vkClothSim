@@ -136,6 +136,8 @@ const CompReg* compFor(const std::string& name) {
 }
 
 static bool fieldValue(const CompField& f, const float*& src, int& len) {
+    if (f.isEntArr && !f.isArr)
+        return false;
     if (f.isArr) {
         if (f.arr.empty()) {
             src = f.v;
@@ -227,23 +229,28 @@ static bool writeField(const TypeDesc* t, void* b, const CompField& f, std::stri
         return true;
     }
     case FieldKind::StrArr: {
-        if (!f.isStrArr) {
+        if (!f.isStrArr && !f.isEmptyArr) {
             err = "field '" + f.name + "' expects an array of strings";
             return false;
         }
-        *(std::vector<std::string>*)dst = f.strArr;
+        *(std::vector<std::string>*)dst = f.isEmptyArr ? std::vector<std::string>{} : f.strArr;
         return true;
     }
     case FieldKind::FloatArr: {
-        if (!f.isArr) {
+        if (!f.isArr && !f.isEmptyArr) {
             err = "field '" + f.name + "' expects an array of numbers";
             return false;
         }
-        *(std::vector<float>*)dst = f.arr.empty() ? std::vector<float>(f.v, f.v + f.n) : f.arr;
+        auto& dstArr = *(std::vector<float>*)dst;
+        if (f.isEmptyArr) {
+            dstArr.clear();
+            return true;
+        }
+        dstArr = f.arr.empty() ? std::vector<float>(f.v, f.v + f.n) : f.arr;
         return true;
     }
     case FieldKind::UIntArr: {
-        if (!f.isArr) {
+        if (!f.isArr && !f.isEmptyArr) {
             err = "field '" + f.name + "' expects an array of numbers";
             return false;
         }
@@ -255,12 +262,20 @@ static bool writeField(const TypeDesc* t, void* b, const CompField& f, std::stri
         return true;
     }
     case FieldKind::EntArr: {
+        auto& dstArr = *(std::vector<entt::entity>*)dst;
+        if (f.isEmptyArr) {
+            dstArr.clear();
+            return true;
+        }
+        if (f.isEntArr) {
+            dstArr = f.entArr;
+            return true;
+        }
         if (!f.isArr) {
             err = "field '" + f.name + "' expects an array of entity handles";
             return false;
         }
         const std::vector<float> src = f.arr.empty() ? std::vector<float>(f.v, f.v + f.n) : f.arr;
-        auto& dstArr = *(std::vector<entt::entity>*)dst;
         dstArr.resize(src.size());
         for (size_t i = 0; i < src.size(); ++i)
             dstArr[i] = (entt::entity)src[i];
@@ -322,7 +337,12 @@ bool bindSkeleton(entt::registry& reg, entt::entity e, std::string& err) {
             err = "Skeleton: joint " + std::to_string(i + 1) + " has no Transform";
             return false;
         }
-        s.invBinds.push_back(glm::inverse(worldTransform(reg, j).toMat4()));
+        Transform world;
+        if (!worldTransformChecked(reg, j, world)) {
+            err = "Skeleton: joint " + std::to_string(i + 1) + " has an invalid Transform/Parent hierarchy";
+            return false;
+        }
+        s.invBinds.push_back(glm::inverse(world.toMat4()));
     }
     return true;
 }
@@ -331,6 +351,43 @@ bool animClipAfterWrite(entt::registry& reg, entt::entity e, std::string&) {
     auto& c = reg.get<AnimationClip>(e);
     if (c.duration <= 0.0f)
         c.duration = animDuration(c.trackStart, c.times); // any write may change the keyframes
+    return true;
+}
+
+bool resolveCompField(entt::registry& reg, const FieldDesc& desc, CompField& field, std::string& err,
+                      const CompEntityBatch* batch) {
+    const auto resolve = [&](const std::string& name) {
+        if (batch) {
+            if (const auto it = batch->find(name); it != batch->end())
+                return it->second;
+        }
+        return findNamedEntity(reg, name);
+    };
+    if (desc.kind == FieldKind::Ref && field.isStr) {
+        const entt::entity resolved = resolve(field.str);
+        if (resolved == entt::null) {
+            err = "field '" + field.name + "': unknown entity '" + field.str + "' (define it before use)";
+            return false;
+        }
+        field.isStr = false;
+        field.hasEnt = true;
+        field.ent = resolved;
+    }
+    if (desc.kind == FieldKind::EntArr && field.isStrArr) {
+        field.entArr.clear();
+        for (const std::string& name : field.strArr) {
+            const entt::entity resolved = resolve(name);
+            if (resolved == entt::null) {
+                err = "field '" + field.name + "': unknown entity '" + name + "' (define it before use)";
+                return false;
+            }
+            field.entArr.push_back(resolved);
+        }
+        field.isStrArr = false;
+        field.isEntArr = true;
+        field.isArr = false;
+        field.n = static_cast<int>(field.entArr.size());
+    }
     return true;
 }
 
@@ -353,31 +410,9 @@ static bool createOrReplace(entt::registry& reg, entt::entity e, const std::stri
         b = c->tryGet(reg, e);
     }
     for (auto f : fields) {
-        if (const FieldDesc* d = findField(t, f.name)) {
-            if (f.isStr && d->kind == FieldKind::Ref) {
-                const entt::entity r = findNamedEntity(reg, f.str);
-                if (r == entt::null) {
-                    err = "field '" + f.name + "': unknown entity '" + f.str + "' (define it before use)";
-                    return false;
-                }
-                f.isStr = false;
-                f.hasEnt = true;
-                f.ent = r;
-            }
-            if (f.isStrArr && d->kind == FieldKind::EntArr) {
-                f.arr.clear();
-                for (const std::string& s : f.strArr) {
-                    const entt::entity r = findNamedEntity(reg, s);
-                    if (r == entt::null) {
-                        err = "field '" + f.name + "': unknown entity '" + s + "' (define it before use)";
-                        return false;
-                    }
-                    f.arr.push_back((float)r);
-                }
-                f.isStrArr = false;
-                f.isArr = true;
-            }
-        }
+        if (const FieldDesc* d = findField(t, f.name))
+            if (!resolveCompField(reg, *d, f, err))
+                return false;
         if (!writeField(t, b, f, err))
             return false;
     }
@@ -423,7 +458,11 @@ bool compWriteField(entt::registry& reg, entt::entity e, const std::string& type
         err = "component '" + typeName + "' is not present on this entity";
         return false;
     }
-    if (!writeField(c->desc, b, f, err))
+    CompField resolved = f;
+    if (const FieldDesc* desc = findField(c->desc, f.name))
+        if (!resolveCompField(reg, *desc, resolved, err))
+            return false;
+    if (!writeField(c->desc, b, resolved, err))
         return false;
     return !c->afterWrite || c->afterWrite(reg, e, err);
 }

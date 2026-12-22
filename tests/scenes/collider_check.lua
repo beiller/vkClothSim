@@ -18,13 +18,13 @@ local checked = false
 local function modelRoot(spawned)
     local e
     for _, ent in pairs(spawned) do
-        if scene.component(ent, "Geometry") then
+        if ent:get_component("Geometry") then
             e = ent
             break
         end
     end
     for _ = 1, 32 do -- depth cap: a malformed chain must not hang the scene
-        local p = e and scene.component(e, "Parent")
+        local p = e and e:get_component("Parent")
         if not p or not p.e then
             break
         end
@@ -62,7 +62,7 @@ function _on_ready(self)
     print(string.format("COLCHK hulls=%d boxes=%d refused=%d", r.hulls, r.boxes, #r.skipped))
     t.check("rock decomposed into hulls", r.hulls >= 2, "hulls=" .. r.hulls)
 
-    local kb = scene.component(root, "KinematicBody")
+    local kb = root:get_component("KinematicBody")
     t.check("static body carries the colliders", kb ~= nil and #kb.colliders == r.colliders,
             tostring(kb and #kb.colliders))
 

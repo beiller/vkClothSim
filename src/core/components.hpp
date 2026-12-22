@@ -48,6 +48,8 @@ struct VrCamera {};
 
 struct VrRoot {};
 
+enum class ScriptVarKind : uint8_t { Float, Bool, String, V3, Quat, Entity };
+
 struct LuaScript {
     std::string file;
     int mod = -1;
@@ -62,13 +64,23 @@ struct LuaScript {
     // C++ mirror of the script module's top-level fields: URL bind targets ("name.LuaScript.var").
     // Numbers are stored as float (dotted keys for nested tables); 3/4-number tables get a
     // contiguous vec slot (subvars like "pos.x" resolve to member views into it). The
-    // script host syncs these with the lua table each frame; pulls never erase entries,
-    // keeping bound UrlRef slots stable.
+    // script host syncs these with the lua table each frame; pulls retain entries for stable
+    // UrlRef slots and use varKinds to deactivate removed or previous-type values.
     std::unordered_map<std::string, float> varsF;
     std::unordered_map<std::string, bool> varsB;
     std::unordered_map<std::string, std::string> varsS;
     std::unordered_map<std::string, V3> varsV3;
     std::unordered_map<std::string, Quat> varsQ;
+    std::unordered_map<std::string, entt::entity> varsE;
+    std::unordered_map<std::string, ScriptVarKind> varKinds;
+    bool varsTyped = false;
+
+    bool varActive(const std::string& key, ScriptVarKind kind) const {
+        if (!varsTyped)
+            return true;
+        const auto it = varKinds.find(key);
+        return it != varKinds.end() && it->second == kind;
+    }
 };
 
 struct CapsuleShape {
@@ -534,8 +546,16 @@ struct CompField {
     std::vector<std::string> strArr;
     bool hasEnt = false;
     entt::entity ent = entt::null;
+    bool isEntArr = false;
+    std::vector<entt::entity> entArr;
+    bool isEmptyArr = false;
 };
 using CompFields = std::vector<CompField>;
+using CompEntityBatch = std::unordered_map<std::string, entt::entity>;
+
+struct FieldDesc;
+bool resolveCompField(entt::registry& reg, const FieldDesc& desc, CompField& field, std::string& err,
+                      const CompEntityBatch* batch = nullptr);
 
 bool compEmplace(entt::registry& reg, entt::entity e, const std::string& type, const CompFields& fields,
                  std::string& err);

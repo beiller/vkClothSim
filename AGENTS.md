@@ -57,6 +57,10 @@ UBOs cause lots of problems in the past - ensure they are aligned correctly!
 - reconfigure CMake after shader edits (SPIR-V is baked at configure time)
 - sim runs at a fixed timestep, decoupled from the render rate
 
+### Gameplay Lua
+
+- `assets/local/adventure1/LUA_STYLE.md` is normative for that content repo: pure read-only level data, explicit resolved params, one owner per default, and no caller-table mutation.
+
 ## Build & run
 
 Requires system Lua 5.4.

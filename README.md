@@ -36,7 +36,7 @@ Full stereo OpenXR path: per-eye views from the runtime pose, controller trackin
 Everything is ECS data: scenes are JSON (objects → named entities with components), settings are components on a marker entity, and any field of any component is addressable by URL (`name.Component.field`). UI widgets, scene `Bind` entries and script variables all read/write through the same resolver — so a slider can drive `Material.metallic`, a `Transform.pos`, or a Lua script variable with identical code.
 
 ### Lua scripting
-Scenes attach behaviour via `"script": "scenes/<name>"` (or `scene.attach_script(e, file, params)`). Scripts get lifecycle hooks (`_on_ready`, `_animate`, `_physics`) and a per-attach instance table whose top-level variables are bindable by URL (`name.LuaScript.var`). Eight API tables: `scene` (entity/component CRUD, live component views, batch `spawn`, poses, keyframe `animate`, glTF, textures), `math` (vec/quaternion ops on top of the Lua stdlib), `physics` (raycast, capsule/convex decomposition, collision exceptions), `soft`, `graphics`, `ui`, `engine` (performance metrics), and `input`. A `mesh` standard library generates capsule/sphere/box/plane geometry. Documentation: [docs/LUA_GUIDE.md](docs/LUA_GUIDE.md) (conventions and walkthroughs) and [docs/LUA_API.md](docs/LUA_API.md) (full reference, generated from source annotations).
+Scenes attach behaviour via `"script": "scenes/<name>"` (or `scene.attach_script(e, file, params)`). Scripts get lifecycle hooks (`_on_ready`, `_animate`, `_physics`) and a per-attach instance table whose top-level variables are bindable by URL (`name.LuaScript.var`). Entities are read-only, interned userdata handles with methods such as `e:emplace`, `e:get_component`, and `e:get_pose`; `.id` exposes the full integer identity; handle methods are the primary API, and the remaining `scene.*` functions still accept legacy integer inputs. API tables include `scene`, `math`, `physics`, `soft`, `graphics`, `animation`, `ui`, `engine`, and `input`; a `mesh` standard library generates geometry. `--legacy-entities` keeps integer producer returns for older scripts; code using handle methods requires default mode. Documentation: [docs/LUA_GUIDE.md](docs/LUA_GUIDE.md), [LUA_ERGONOMICS.md](LUA_ERGONOMICS.md) (identity/null/lifecycle contract), and [docs/LUA_API.md](docs/LUA_API.md) (generated reference).
 
 ### Immersive UI and scene editor
 A PBR-lit UI: windows, tabs, sections, text, sliders (f/i), checkboxes, color pickers, 3D drag gizmos and buttons are ECS widgets (entities with components) rendered via an ImGui Vulkan backend onto a lit canvas quad — so they respond to the scene's lights. Value widgets bind to any URL (component field or script variable); buttons/callbacks call `name.LuaScript.fn`. `ui.editor` embeds a full scene editor tab for inspecting and editing entities at runtime, and the `require("ui")` stdlib builds all of it from Lua.
@@ -58,29 +58,29 @@ spin_speed = 1.0
 function _on_ready(self)
     -- the fly camera: active=true is what makes it THE camera
     local camera = scene.entity("cam")
-    scene.emplace(camera, "Transform", { pos = { 0, 1.2, 4 } })
-    scene.emplace(camera, "Camera", { fovDeg = 50, active = true })
-    scene.attach_script(camera, "scenes/camera") -- attaches the "fly camera movement" script which gives "look" and "wasd + qe" kb movement
+    camera:emplace("Transform", { pos = { 0, 1.2, 4 } })
+    camera:emplace("Camera", { fovDeg = 50, active = true })
+    camera:attach_script("scenes/camera") -- attaches the "fly camera movement" script which gives "look" and "wasd + qe" kb movement
 
     -- attach the VR controller script (enables movement and pointing with a VR controller setup)
     local vr = scene.entity("vr")
-    scene.attach_script(vr, "scenes/vr_controller")
+    vr:attach_script("scenes/vr_controller")
 
     local light = scene.entity("light")
-    scene.emplace(light, "Transform", { pos = { 0, 3, 4 } })
-    scene.emplace(light, "PointLight", { color = { 1, 1, 1 }, intensity = 60, radius = 0.5 })
+    light:emplace("Transform", { pos = { 0, 3, 4 } })
+    light:emplace("PointLight", { color = { 1, 1, 1 }, intensity = 60, radius = 0.5 })
 
     -- the textured cube: geometry entity -> renderable ref, texture entity -> material ref
     local tex = graphics.load_texture("cloth_albedo.png", "cube_tex")
     local mat = scene.entity("mat_cube")
-    scene.emplace(mat, "Material", { baseColor = { 1, 1, 1 }, metallic = 0.1, roughness = 0.4, tex = tex })
+    mat:emplace("Material", { baseColor = { 1, 1, 1 }, metallic = 0.1, roughness = 0.4, tex = tex })
 
     self.cube = scene.entity("cube")
-    scene.emplace(self.cube, "Transform", { pos = { 0, 0, 0 } })
+    self.cube:emplace("Transform", { pos = { 0, 0, 0 } })
     local g = scene.entity()
-    scene.emplace(g, "Geometry", mesh.box({ 0.5, 0.5, 0.5 }))
-    scene.emplace(self.cube, "Renderable", { geom = g })
-    scene.emplace(self.cube, "MaterialRef", { material = mat })
+    g:emplace("Geometry", mesh.box({ 0.5, 0.5, 0.5 }))
+    self.cube:emplace("Renderable", { geom = g })
+    self.cube:emplace("MaterialRef", { material = mat })
 
     -- the ui: one window, a text line, a spin-speed slider, and the scene editor
     local win = uib.make_window("hello world", 320, 200, { 0, 1.5, 2.8 })
@@ -97,16 +97,9 @@ end
 -- runs every graphics frame
 function _animate(self, dt)
     local speed = spin_speed
-    local pose = scene.get_pose(self.cube)
-    scene.set_pose(self.cube, pose.pos, math.qmul(math.qaxis({ 0.5, 0.5, 0 }, speed * dt), pose.quat))
+    local pose = self.cube:get_pose()
+    self.cube:set_pose(pose.pos, math.qmul(math.qaxis({ 0.5, 0.5, 0 }, speed * dt), pose.quat))
 end
-
--- runs every physics step
-function _physics(self, dt)
-    
-end
-
-
 ```
 
 [assets/scenes/hello_world.json](assets/scenes/hello_world.json)
@@ -123,6 +116,7 @@ end
 ## Lua documentation
 
 - [docs/LUA_GUIDE.md](docs/LUA_GUIDE.md) — hand-written guide: type conventions (vec3/quat layout), entities/names/refs/URLs, live component views, script hooks, and the `ui`/`mesh` stdlibs.
+- [LUA_ERGONOMICS.md](LUA_ERGONOMICS.md) — entity-handle identity, compatibility, null/stale/reset semantics, exact refs, and migration rules.
 - [docs/LUA_API.md](docs/LUA_API.md) — auto-generated per-function reference with return-table shapes and examples, plus the full component field reference (regenerated from source annotations by `tools/gen_lua_api.py`).
 
 ## Build & run
@@ -134,7 +128,7 @@ cmake --build build -j
 ./build/vksim --scene assets/scenes/hello_world.json --no-vr  # load a scene, disable VR
 ```
 
-Flags: `--scene <path>`, `--no-vr`, `--no-graphics` (CPU physics only), `--headless` (GPU compute, no window; simulates at a fixed 60 Hz timestep), `--frames <n>` (exit after n frames).
+Flags: `--scene <path>`, `--no-vr`, `--legacy-entities` (integer Lua entity IDs for older scripts; handle-method code requires default mode), `--no-graphics` (CPU physics only), `--headless` (GPU compute, no window; simulates at a fixed 60 Hz timestep), `--frames <n>` (exit after n frames).
 
 Shader edits are picked up automatically on the next build — SPIR-V is regenerated when a `.vert`/`.frag`/`.comp` source changes.
 

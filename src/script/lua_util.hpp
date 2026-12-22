@@ -2,6 +2,7 @@
 #include "ecs.hpp"
 #include "math.hpp"
 #include "mesh.hpp"
+#include "script/lua_entity.hpp"
 #include <lua.hpp>
 #include <string>
 #include <vector>
@@ -22,14 +23,6 @@ struct LuaTable {
     void setTable(const char* k, int subIdx) const { lua_pushvalue(L, subIdx); lua_setfield(L, idx, k); }
     void appendTable(int subIdx) { lua_pushvalue(L, subIdx); lua_rawseti(L, idx, ++arr); }
 };
-
-inline entt::entity luaReadEnt(lua_State* L, int idx) {
-    return static_cast<entt::entity>((uint32_t)luaL_checkinteger(L, idx));
-}
-
-inline void luaPushEnt(lua_State* L, entt::entity e) {
-    lua_pushinteger(L, (lua_Integer)entt::to_integral(e));
-}
 
 inline float luaReadNum(lua_State* L, int tidx, int i, float def) {
     lua_geti(L, tidx, i);
@@ -123,7 +116,9 @@ inline bool luaReadGeomField(lua_State* L, int tidx, const char* name, size_t pe
     return true;
 }
 
-bool readCompFields(lua_State* L, int idx, CompFields& out, std::string& err, const char* skipField);
+struct TypeDesc;
+bool readCompFields(lua_State* L, int idx, CompFields& out, std::string& err, const char* skipField,
+                    const TypeDesc* desc = nullptr);
 
 inline bool luaReadShapesTable(lua_State* L, int idx, int nVerts, std::vector<SubMesh>& out, std::string& err) {
     lua_getfield(L, idx, "shapes");

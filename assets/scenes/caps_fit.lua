@@ -69,7 +69,7 @@ end
 
 -- refresh the metrics window from the engine's performance string every frame
 function _animate(self, dt)
-    local t = scene.component(self.metricsText, "UIText")
+    local t = self.metricsText:get_component("UIText")
     if t then
         t.label = engine.performance_metrics()
     end

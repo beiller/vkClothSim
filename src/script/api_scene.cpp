@@ -25,10 +25,11 @@ void reg(lua_State* L, SceneScript* host, const char* name, lua_CFunction fn) {
     lua_setfield(L, -2, name);
 }
 
-/// scene.set(target: entity|string, field: string, value: number|table|string) | set a reflected field. Two forms:
-/// (entity, "field", value) writes one component field on an entity, or ("Name.Component.field", value) walks a URL to
-/// a scalar/vec3/quat/color field; ("name.LuaScript.var", string) sets a script variable. `value` is a number, an array
-/// of up to 4 numbers (pos/quat/color), or a string for LuaScript targets. Errors on unknown names or fields.
+/// scene.set(target: entity|string, fieldOrValue: string|number|table|entity|nil, value?:
+/// number|table|string|entity|nil) | set a reflected field or script variable. Two forms: (entity, "Component.field",
+/// value) writes one field, or ("Name.Component.field", value) walks a URL. Numeric, vec3/quat/color, string,
+/// entity-ref, and supported LuaScript var values are accepted; explicit nil clears a ref or script var. LuaScript
+/// writes update the module immediately. Errors on unknown names, fields, or unsupported types.
 int lSet(lua_State* L) {
     auto* self = SceneScript::sSelf(L);
     Engine& w = self->w();
@@ -50,17 +51,67 @@ int lSet(lua_State* L) {
         return vals;
     };
     std::string err;
-    if (lua_isnumber(L, 1)) {
+    if (luaIsEntity(L, 1) || lua_type(L, 1) == LUA_TNUMBER) {
         const entt::entity e = luaReadEnt(L, 1);
         const std::string field = luaL_checkstring(L, 2);
+        entt::entity old = entt::null;
+        if (field.starts_with("LuaScript.")) {
+            int valueIdx = 3;
+            bool pushed = false;
+            if (luaIsEntity(L, 3)) {
+                lua_pushvalue(L, 3);
+                valueIdx = lua_gettop(L);
+                pushed = true;
+            } else if (lua_isinteger(L, 3) && sceneGetEntRef(w.reg, e, field, old, err)) {
+                luaPushEntityHandle(L, luaReadEntRaw(L, 3));
+                valueIdx = lua_gettop(L);
+                pushed = true;
+            }
+            const std::string path = field.substr(std::string("LuaScript.").size());
+            const bool ok = self->setVarValueForEntity(w.reg, e, path, valueIdx, err);
+            if (pushed)
+                lua_pop(L, 1);
+            if (!ok)
+                return luaL_error(L, "scene.set %s: %s", field.c_str(), err.c_str());
+            return 0;
+        }
+        if (luaIsEntity(L, 3) || lua_isnil(L, 3) ||
+            (lua_isinteger(L, 3) && sceneGetEntRef(w.reg, e, field, old, err))) {
+            const entt::entity value = lua_isnil(L, 3) ? entt::null : luaReadEnt(L, 3);
+            if (!sceneSetEntRef(w.reg, e, field, value, err))
+                return luaL_error(L, "scene.set %s: %s", field.c_str(), err.c_str());
+            return 0;
+        }
         const auto vals = readVals(3);
         if (vals.empty() || !sceneSetEnt(w.reg, e, field, vals.data(), (int)vals.size(), err))
             return luaL_error(L, "scene.set %s: %s", field.c_str(), err.c_str());
         return 0;
     }
     const std::string url = luaL_checkstring(L, 1);
-    if (lua_isstring(L, 2) && url.contains(".LuaScript.")) {
-        self->setVarStr(w.reg, url, luaL_checkstring(L, 2), err);
+    entt::entity old = entt::null;
+    if (url.contains(".LuaScript.")) {
+        int valueIdx = 2;
+        bool pushed = false;
+        if (luaIsEntity(L, 2)) {
+            lua_pushvalue(L, 2);
+            valueIdx = lua_gettop(L);
+            pushed = true;
+        } else if (lua_isinteger(L, 2) && sceneGetRef(w.reg, url, old, err)) {
+            luaPushEntityHandle(L, luaReadEntRaw(L, 2));
+            valueIdx = lua_gettop(L);
+            pushed = true;
+        }
+        const bool ok = self->setVarValue(w.reg, url, valueIdx, err);
+        if (pushed)
+            lua_pop(L, 1);
+        if (!ok)
+            return luaL_error(L, "scene.set '%s': %s", url.c_str(), err.c_str());
+        return 0;
+    }
+    if (luaIsEntity(L, 2) || lua_isnil(L, 2) || (lua_isinteger(L, 2) && sceneGetRef(w.reg, url, old, err))) {
+        const entt::entity value = lua_isnil(L, 2) ? entt::null : luaReadEnt(L, 2);
+        if (!sceneSetRef(w.reg, url, value, err))
+            return luaL_error(L, "scene.set '%s': %s", url.c_str(), err.c_str());
         return 0;
     }
     const auto vals = readVals(2);
@@ -69,23 +120,40 @@ int lSet(lua_State* L) {
     return 0;
 }
 
-/// scene.get(target: entity|string, field?: string) -> number|vec3|vec4|string | read a reflected field. (entity,
-/// "field") reads one component field; ("Name.Component.field") walks a URL; ("name.LuaScript.var") reads a script
-/// variable as a string. Returns a scalar for 1-component fields, {x,y,z} for vec3/color, {x,y,z,w} for quats, or the
-/// string itself for LuaScript targets. Errors on unknown names or fields.
+/// scene.get(target: entity|string, field?: string) -> number|vec3|vec4|string|entity|nil | read a reflected field or
+/// script variable. (entity, "Component.field") reads one field; ("Name.Component.field") walks a URL. Returns a scalar
+/// for 1-component fields, {x,y,z} for vec3/color, {x,y,z,w} for quats, a handle or nil for entity refs, and the stored
+/// value for LuaScript targets. Errors on unknown names, fields, or inactive vars.
 int lGet(lua_State* L) {
     auto* self = SceneScript::sSelf(L);
     Engine& w = self->w();
     float vals[4]{};
     int n = 0;
     std::string err;
-    if (lua_isnumber(L, 1)) {
+    if (luaIsEntity(L, 1) || lua_type(L, 1) == LUA_TNUMBER) {
         const entt::entity e = luaReadEnt(L, 1);
         const std::string field = luaL_checkstring(L, 2);
-        if (!sceneGetEnt(w.reg, e, field, vals, 4, n, err))
+        entt::entity ref = entt::null;
+        if (sceneGetEntRef(w.reg, e, field, ref, err)) {
+            luaPushEnt(L, ref);
+            return 1;
+        }
+        if (!sceneGetEnt(w.reg, e, field, vals, 4, n, err)) {
+            std::string s;
+            if (field.starts_with("LuaScript.") &&
+                SceneScript::varStrForEntity(w.reg, e, field.substr(std::string("LuaScript.").size()), s, err)) {
+                lua_pushstring(L, s.c_str());
+                return 1;
+            }
             return luaL_error(L, "scene.get: %s", err.c_str());
+        }
     } else {
         const std::string url = luaL_checkstring(L, 1);
+        entt::entity ref = entt::null;
+        if (sceneGetRef(w.reg, url, ref, err)) {
+            luaPushEnt(L, ref);
+            return 1;
+        }
         if (!sceneGet(w.reg, url, vals, 4, n, err)) {
             std::string s;
             if (url.contains(".LuaScript.") && SceneScript::varStr(w.reg, url, s, err)) {
@@ -225,6 +293,14 @@ void pushFieldsTable(lua_State* L, const CompFields& fields) {
             }
         } else if (f.hasEnt) {
             luaPushEnt(L, f.ent);
+        } else if (f.isEntArr) {
+            lua_createtable(L, static_cast<int>(f.entArr.size()), 0);
+            for (size_t i = 0; i < f.entArr.size(); ++i) {
+                luaPushEnt(L, f.entArr[i]);
+                lua_seti(L, -2, static_cast<int>(i + 1));
+            }
+        } else if (f.isEmptyArr) {
+            lua_newtable(L);
         } else if (!f.isArr && f.n == 1) {
             lua_pushnumber(L, f.v[0]);
         } else {
@@ -256,7 +332,7 @@ static std::string gltfNsOption(lua_State* L, int idx) {
 /// graphics.gltf(e, path, opts?) loads straight into entity e and returns e.
 int lGltf(lua_State* L) {
     Engine& w = SceneScript::sSelf(L)->w();
-    if (lua_isnumber(L, 1)) {
+    if (luaIsEntity(L, 1) || lua_type(L, 1) == LUA_TNUMBER) {
         const entt::entity e = luaReadEnt(L, 1);
         const std::string path = luaL_checkstring(L, 2);
         std::string err;
@@ -452,14 +528,23 @@ std::vector<entt::entity> readExcludes(lua_State* L, int idx) {
     std::vector<entt::entity> out;
     if (!lua_istable(L, idx))
         return out;
-    for (int i = 1;; ++i) {
-        lua_geti(L, idx, i);
-        if (lua_isnoneornil(L, -1)) {
-            lua_pop(L, 1);
-            break;
-        }
-        out.push_back(luaReadEnt(L, -1));
+    const int table = lua_absindex(L, idx);
+    const size_t len = lua_rawlen(L, table);
+    size_t keys = 0;
+    lua_pushnil(L);
+    while (lua_next(L, table) != 0) {
+        ++keys;
         lua_pop(L, 1);
+    }
+    if (keys != len)
+        luaL_error(L, "physics excludes: sparse arrays are not supported");
+    for (size_t i = 1; i <= len; ++i) {
+        lua_geti(L, table, static_cast<lua_Integer>(i));
+        const entt::entity e = luaReadEnt(L, -1);
+        lua_pop(L, 1);
+        if (e == entt::null)
+            luaL_error(L, "physics excludes: null entity at array index %d", static_cast<int>(i));
+        out.push_back(e);
     }
     return out;
 }
@@ -707,7 +792,7 @@ void readDecompOptions(lua_State* L, int index, DecompParams& p) {
 int lConvexDecompose(lua_State* L) {
     Engine& w = SceneScript::sSelf(L)->w();
     Mesh mesh;
-    if (lua_isnumber(L, 1)) {
+    if (luaIsEntity(L, 1) || lua_type(L, 1) == LUA_TNUMBER) {
         const entt::entity e = luaReadEnt(L, 1);
         if (!w.reg.try_get<Geometry>(e))
             return luaL_error(L, "physics.convex_decompose: no such mesh");
@@ -715,7 +800,7 @@ int lConvexDecompose(lua_State* L) {
     } else {
         CompFields fields;
         std::string err;
-        if (!readCompFields(L, 1, fields, err, nullptr))
+        if (!readCompFields(L, 1, fields, err, nullptr, refl::findType("Geometry")))
             return luaL_error(L, "physics.convex_decompose: %s", err.c_str());
         for (const auto& f : fields) {
             if (!f.isArr || f.arr.empty())
@@ -777,10 +862,10 @@ int lCollisionException(lua_State* L) {
 }
 
 /// scene.animate(target, field, keys, opts?) -> entity | keyframe animation built from a generated clip + player.
-/// target = named entity, name string, or an array of them (one track per target, shared clock); field =
+/// target = entity handle/id, name string, or an array of them (one track per target, shared clock); field =
 /// "Component.field"; keys = array of {t = seconds, v = number|{n1..n4}} sorted by t (all keys must carry the same
 /// value count 1/3/4); opts = {loop = 0 once, 1 loop (default), 2 pingpong; speed = number (default 1); playing = bool
-/// (default true)}. Returns the AnimationPlayer entity - control it with scene.component(player, "AnimationPlayer") or
+/// (default true)}. Returns the AnimationPlayer entity - control it with player:get_component("AnimationPlayer") or
 /// destroy it to stop.
 ///     local p = scene.animate("cube", "Transform.pos", {
 ///         { t = 0, v = {0, 0, 0} }, { t = 1, v = {2, 0, 0} }, { t = 2, v = {0, 0, 0} },
@@ -788,32 +873,37 @@ int lCollisionException(lua_State* L) {
 static int lAnimate(lua_State* L) {
     Engine& w = SceneScript::sSelf(L)->w();
     auto targetName = [&](int idx) -> std::string {
-        if (lua_isnumber(L, idx)) {
+        if (luaIsEntity(L, idx) || lua_type(L, idx) == LUA_TNUMBER) {
             const entt::entity e = luaReadEnt(L, idx);
-            if (auto* n = w.reg.try_get<Name>(e))
-                return n->id;
-            return "";
+            return e == entt::null ? "" : "@" + std::to_string(entt::to_integral(e));
         }
         const char* s = lua_tostring(L, idx);
         return s ? s : "";
     };
     std::vector<std::string> names;
-    if (lua_istable(L, 1)) {
-        for (int i = 1;; ++i) {
-            lua_geti(L, 1, i);
-            if (lua_isnoneornil(L, -1)) {
-                lua_pop(L, 1);
-                break;
-            }
+    if (lua_istable(L, 1) && !luaIsEntity(L, 1)) {
+        const size_t len = lua_rawlen(L, 1);
+        size_t keys = 0;
+        lua_pushnil(L);
+        while (lua_next(L, 1) != 0) {
+            ++keys;
+            lua_pop(L, 1);
+        }
+        if (keys != len)
+            return luaL_error(L, "scene.animate: sparse target arrays are not supported");
+        for (size_t i = 1; i <= len; ++i) {
+            lua_geti(L, 1, static_cast<lua_Integer>(i));
             names.push_back(targetName(-1));
             lua_pop(L, 1);
         }
     } else {
         names.push_back(targetName(1));
     }
+    if (names.empty())
+        return luaL_error(L, "scene.animate: need at least one target");
     for (const auto& n : names)
         if (n.empty())
-            return luaL_error(L, "scene.animate: targets must be named entities");
+            return luaL_error(L, "scene.animate: targets must be entities or world names");
     const std::string field = luaL_checkstring(L, 2);
     if (!field.contains('.'))
         return luaL_error(L, "scene.animate: field must be 'Component.field'");
@@ -878,14 +968,19 @@ static int lAnimate(lua_State* L) {
     }
     const int nKeys = (int)keys.size();
     std::vector<std::string> urls;
+    urls.reserve(names.size());
     for (const auto& n : names)
         urls.push_back(n + "." + field);
     std::vector<float> times, values, trackStart{0.0f}, interps(names.size(), 0.0f);
-    for (const auto& [t, v] : keys) {
-        times.push_back(t);
-        values.insert(values.end(), v.begin(), v.end());
+    times.reserve(names.size() * keys.size());
+    values.reserve(names.size() * keys.size() * (size_t)wdt);
+    for (size_t track = 0; track < names.size(); ++track) {
+        for (const auto& [t, v] : keys) {
+            times.push_back(t);
+            values.insert(values.end(), v.begin(), v.end());
+        }
+        trackStart.push_back((float)((track + 1) * (size_t)nKeys));
     }
-    trackStart.push_back((float)nKeys);
     entt::entity clipE = w.reg.create();
     CompFields cf;
     {

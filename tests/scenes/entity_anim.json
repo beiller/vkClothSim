@@ -1,0 +1,6 @@
+{
+    "name": "entity animation check",
+    "objects": [
+        { "name": "probe", "script": "entity_anim" }
+    ]
+}
