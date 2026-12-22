@@ -23,6 +23,16 @@ bool VkApp::initInstance(int width, int height, const char* title) {
         glfwTerminate();
         return false;
     }
+    int w = 0, h = 0;
+    glfwGetWindowSize(m_win, &w, &h);
+    if (w > 0 && h > 0)
+        m_windowExtent = {static_cast<uint32_t>(w), static_cast<uint32_t>(h)};
+    glfwGetFramebufferSize(m_win, &w, &h);
+    if (w > 0 && h > 0)
+        m_pendingExtent = {static_cast<uint32_t>(w), static_cast<uint32_t>(h)};
+    glfwSetWindowUserPointer(m_win, this);
+    glfwSetWindowSizeCallback(m_win, &VkApp::windowSizeCallback);
+    glfwSetFramebufferSizeCallback(m_win, &VkApp::framebufferSizeCallback);
 
     uint32_t n = 0;
     const char** req = glfwGetRequiredInstanceExtensions(&n);
@@ -504,13 +514,19 @@ bool VkApp::windowShouldClose() const {
     return glfwWindowShouldClose(m_win) != 0;
 }
 
-void VkApp::pollEvents() {
-    glfwPollEvents();
-    int w, h;
-    glfwGetFramebufferSize(m_win, &w, &h);
-    if (w > 0 && h > 0)
-        m_pendingExtent = {(uint32_t)w, (uint32_t)h};
+void VkApp::windowSizeCallback(GLFWwindow* window, int width, int height) {
+    auto* app = static_cast<VkApp*>(glfwGetWindowUserPointer(window));
+    if (app && width > 0 && height > 0)
+        app->m_windowExtent = {static_cast<uint32_t>(width), static_cast<uint32_t>(height)};
 }
+
+void VkApp::framebufferSizeCallback(GLFWwindow* window, int width, int height) {
+    auto* app = static_cast<VkApp*>(glfwGetWindowUserPointer(window));
+    if (app && width > 0 && height > 0)
+        app->m_pendingExtent = {static_cast<uint32_t>(width), static_cast<uint32_t>(height)};
+}
+
+void VkApp::pollEvents() { glfwPollEvents(); }
 
 VkCommandBuffer VkApp::beginCommands() {
     const int i = m_nextCmd % kCmdPool;

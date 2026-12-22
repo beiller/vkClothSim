@@ -496,10 +496,9 @@ int main(int argc, char** argv) {
                     // (physical pixels): on Retina they differ by the content scale, which would compress
                     // the NDC range to a quarter of the frustum. Normalize against the window size instead —
                     // same aspect as the framebuffer, same coordinate space as the cursor.
-                    int ww = 0, wh = 0;
-                    glfwGetWindowSize(app.glfwWindow(), &ww, &wh);
-                    const float x = 2.0f * (float)mx / (float)std::max(ww, 1) - 1.0f;
-                    const float y = 1.0f - 2.0f * (float)my / (float)std::max(wh, 1);
+                    const auto windowExtent = app.windowExtent();
+                    const float x = 2.0f * (float)mx / (float)std::max(windowExtent.width, 1u) - 1.0f;
+                    const float y = 1.0f - 2.0f * (float)my / (float)std::max(windowExtent.height, 1u);
                     const V3 cd = {(x * 0.5f + 0.5f) * (cv.tanR - cv.tanL) + cv.tanL,
                                    (y * 0.5f + 0.5f) * (cv.tanU - cv.tanD) + cv.tanD, -1.0f};
                     const V3 o = cv.pos;

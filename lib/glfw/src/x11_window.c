@@ -2799,8 +2799,9 @@ void _glfwPollEventsX11(void)
     _GLFWwindow* window = _glfw.x11.disabledCursorWindow;
     if (window)
     {
-        int width, height;
-        _glfwGetWindowSizeX11(window, &width, &height);
+        // ConfigureNotify events were drained above, so the cached dimensions are current.
+        const int width = window->x11.width;
+        const int height = window->x11.height;
 
         // NOTE: Re-center the cursor only if it has moved since the last call,
         //       to avoid breaking glfwWaitEvents with MotionNotify

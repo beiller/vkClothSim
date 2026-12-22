@@ -53,6 +53,7 @@ public:
     VkImage hdrImage() const { return m_hdr; }
     VkFormat swapchainFormat() const { return m_scfmt; }
     VkExtent2D extent() const { return m_extent; }
+    VkExtent2D windowExtent() const { return m_windowExtent; } // logical window coordinates
     VkExtent2D renderExtent() const { return m_renderExtent; } // offscreen scene buffers (scaled display size)
     void setRenderExtent(VkExtent2D e);                        // pending until a resizeBuffers applies it
     uint32_t imageCount() const { return (uint32_t)m_images.size(); }
@@ -124,6 +125,8 @@ public:
 
 private:
     void harvestStamps(); // fold one slot's completed timestamps into gpu
+    static void windowSizeCallback(GLFWwindow* window, int width, int height);
+    static void framebufferSizeCallback(GLFWwindow* window, int width, int height);
     void createAttachment(VkExtent2D ext, VkFormat fmt, VkImageUsageFlags usage, VkImageAspectFlagBits aspect,
                           VkImage& img, VkDeviceMemory& mem, VkImageView& view, uint32_t mipLevels = 1);
     void recreateSwapchain();
@@ -180,8 +183,9 @@ private:
     VkFormat m_scfmt = VK_FORMAT_UNDEFINED;
     VkSurfaceFormatKHR m_fmt{};
     std::vector<VkSurfaceFormatKHR> m_fmtCands; // preference ladder, walked on first swapchain creation only
+    VkExtent2D m_windowExtent{};
     VkExtent2D m_extent{};
-    VkExtent2D m_pendingExtent{};
+    VkExtent2D m_pendingExtent{}; // latest framebuffer size from the GLFW callback
     VkExtent2D m_renderExtent{};
     VkExtent2D m_pendingRenderExtent{};
     VkCommandPool m_pool = VK_NULL_HANDLE;

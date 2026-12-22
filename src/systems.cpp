@@ -201,10 +201,9 @@ void stepMouse(Engine& w) {
         mi.dx = (float)dx;
         mi.dy = (float)dy;
         if (captured) {
-            int ww = 0, wh = 0;
-            glfwGetWindowSize(app->glfwWindow(), &ww, &wh);
-            mi.x = 0.5f * ww;
-            mi.y = 0.5f * wh;
+            const auto windowExtent = app->windowExtent();
+            mi.x = 0.5f * windowExtent.width;
+            mi.y = 0.5f * windowExtent.height;
         } else {
             mi.x = (float)cx;
             mi.y = (float)cy;

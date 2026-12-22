@@ -669,14 +669,13 @@ int lRaycastScreen(lua_State* L) {
         lua_pushnil(L);
         return 1;
     }
-    int ww = 0, wh = 0;
-    glfwGetWindowSize(w.app->glfwWindow(), &ww, &wh);
+    const auto windowExtent = w.app->windowExtent();
     const auto ext = w.app->extent();
     // The cursor is in window (logical) coordinates while extent() is the framebuffer (physical pixels): on Retina
     // they differ by the content scale. Normalize against the window size instead - same aspect as the framebuffer,
     // same coordinate space as the cursor.
-    const float x = 2.0f * mx / std::max(ww, 1) - 1.0f;
-    const float y = 1.0f - 2.0f * my / std::max(wh, 1);
+    const float x = 2.0f * mx / std::max(windowExtent.width, 1u) - 1.0f;
+    const float y = 1.0f - 2.0f * my / std::max(windowExtent.height, 1u);
     const CameraView cv = cameraView(w.reg, cam, (float)ext.width / (float)std::max((int)ext.height, 1));
     const V3 cd = {(x * 0.5f + 0.5f) * (cv.tanR - cv.tanL) + cv.tanL, (y * 0.5f + 0.5f) * (cv.tanU - cv.tanD) + cv.tanD,
                    -1.0f};
@@ -704,11 +703,10 @@ static int lScreenRay(lua_State* L) {
         lua_pushnil(L);
         return 1;
     }
-    int ww = 0, wh = 0;
-    glfwGetWindowSize(w.app->glfwWindow(), &ww, &wh);
+    const auto windowExtent = w.app->windowExtent();
     const auto ext = w.app->extent();
-    const float x = 2.0f * mx / std::max(ww, 1) - 1.0f;
-    const float y = 1.0f - 2.0f * my / std::max(wh, 1);
+    const float x = 2.0f * mx / std::max(windowExtent.width, 1u) - 1.0f;
+    const float y = 1.0f - 2.0f * my / std::max(windowExtent.height, 1u);
     const CameraView cv = cameraView(w.reg, cam, (float)ext.width / (float)std::max((int)ext.height, 1));
     const V3 cd = {(x * 0.5f + 0.5f) * (cv.tanR - cv.tanL) + cv.tanL, (y * 0.5f + 0.5f) * (cv.tanU - cv.tanD) + cv.tanD,
                    -1.0f};

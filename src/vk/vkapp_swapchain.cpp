@@ -74,9 +74,11 @@ void VkApp::recreateSwapchain() {
     VK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(m_pdev, m_surface, &caps));
     m_extent = caps.currentExtent;
     if (m_extent.width == 0xFFFFFFFF) {
-        int w, h;
+        int w = 0, h = 0;
         glfwGetFramebufferSize(m_win, &w, &h);
         m_extent = {static_cast<uint32_t>(w), static_cast<uint32_t>(h)};
+        if (w > 0 && h > 0)
+            m_pendingExtent = m_extent;
     }
     if (m_extent.width == 0)
         m_extent.width = 1;

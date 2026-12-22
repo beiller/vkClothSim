@@ -917,10 +917,9 @@ static int lCursorCenter(lua_State* L) {
     GLFWwindow* win = SceneScript::sSelf(L)->w().app ? SceneScript::sSelf(L)->w().app->glfwWindow() : nullptr;
     int cx = 0, cy = 0;
     if (win) {
-        int ww = 0, wh = 0;
-        glfwGetWindowSize(win, &ww, &wh);
-        cx = ww / 2;
-        cy = wh / 2;
+        const auto windowExtent = SceneScript::sSelf(L)->w().app->windowExtent();
+        cx = windowExtent.width / 2;
+        cy = windowExtent.height / 2;
         glfwSetCursorPos(win, cx, cy);
     }
     lua_pushinteger(L, cx);
